@@ -82,18 +82,28 @@ def reset(b:Input):
 @app.get('/api/export')
 def export():
  wb=Workbook(); wb.remove(wb.active)
+ schemas={
+  'propietarios':['nombres','cedula','telefono','correo'],
+  'unidades':['propietario','placa','conductor','telefono','licencia'],
+  'liquidaciones':['propietario','placas','periodo','base','porcentaje','comision','total','fecha','estado'],
+  'pagos':['propietario','placas','fecha','forma','valor','numero_cheque','banco','estado','motivo'],
+  'descuentos':['propietario','tipo','placa','descripcion','valor_total','cuotas','valor_cuota','cuota_actual','fecha','estado'],
+  'usuarios':['usuario','rol','permisos']}
+ labels={'nombres':'Nombres','cedula':'Cédula','telefono':'Teléfono','correo':'Correo','propietario':'Propietario','placa':'Placa','conductor':'Conductor','licencia':'Tipo de licencia','placas':'Placas','periodo':'Periodicidad','base':'Valor base','porcentaje':'Comisión (%)','comision':'Valor comisión','total':'Total liquidación','fecha':'Fecha','estado':'Estado','forma':'Forma de pago','valor':'Valor','numero_cheque':'Número de cheque','banco':'Banco','motivo':'Motivo de rechazo','tipo':'Tipo de descuento','descripcion':'Descripción','valor_total':'Valor total','cuotas':'Número de cuotas','valor_cuota':'Valor por cuota','cuota_actual':'Cuota','usuario':'Usuario','rol':'Rol','permisos':'Permisos'}
  with Session() as db:
-  for m in MODULES+['auditoria']:
-   ws=wb.create_sheet(m[:31])
-   if m=='auditoria':
-    ws.append(['ID','Usuario','Acción','Módulo','Registro','Detalle','Fecha y hora'])
-    for a in db.query(Audit).order_by(Audit.id).all(): ws.append([a.id,a.actor,a.action,a.module,a.record_id,a.detail,stamp(a.created_at)])
-   else:
-    ws.append(['ID','Datos del registro','Fecha de ingreso','Última modificación'])
-    for r in db.query(Record).filter_by(module=m).order_by(Record.id).all(): ws.append([r.id,json.dumps(r.data,ensure_ascii=False),stamp(r.created_at),stamp(r.updated_at)])
-  for ws in wb.worksheets:
-   ws.freeze_panes='A2'; ws.auto_filter.ref=ws.dimensions
-   for col in ws.columns:
-    letter=col[0].column_letter; ws.column_dimensions[letter].width=min(max(max(len(str(c.value or '')) for c in col)+2,14),55)
+  for m in MODULES:
+   ws=wb.create_sheet(m.capitalize())
+   keys=schemas[m]
+   ws.append(['ID']+[labels[k] for k in keys]+['Fecha de ingreso','Última modificación'])
+   for r in db.query(Record).filter_by(module=m).order_by(Record.id).all():
+    d=r.data or {}; ws.append([r.id]+[d.get(k,'') for k in keys]+[stamp(r.created_at),stamp(r.updated_at)])
+  ws=wb.create_sheet('Auditoría')
+  ws.append(['ID','Usuario','Acción','Módulo','Registro','Detalle','Fecha y hora'])
+  for a in db.query(Audit).order_by(Audit.id).all(): ws.append([a.id,a.actor,a.action,a.module,a.record_id,a.detail,stamp(a.created_at)])
+ for ws in wb.worksheets:
+  ws.freeze_panes='A2'; ws.auto_filter.ref=ws.dimensions
+  for cell in ws[1]: cell.font=__import__('openpyxl').styles.Font(bold=True,color='FFFFFF'); cell.fill=__import__('openpyxl').styles.PatternFill('solid',fgColor='18334D')
+  for col in ws.columns:
+   letter=col[0].column_letter; ws.column_dimensions[letter].width=min(max(max(len(str(c.value or '')) for c in col)+2,14),42)
  out=io.BytesIO(); wb.save(out); out.seek(0)
  return StreamingResponse(out,media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',headers={'Content-Disposition':'attachment; filename=MOVILIZAPRO_datos.xlsx'})
