@@ -1,5 +1,5 @@
 import os, json, io
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, date
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,6 +20,25 @@ engine=create_engine(DB,connect_args={'check_same_thread':False} if DB.startswit
 Session=sessionmaker(bind=engine,autoflush=False,autocommit=False)
 Base=declarative_base()
 MODULES=['propietarios','unidades','liquidaciones','pagos','descuentos','usuarios']
+
+# Serialización y auditoría compartidas por todos los módulos.
+def serial(record):
+ return {
+  'id':record.id,
+  'module':record.module,
+  'data':record.data or {},
+  'created_at':stamp(record.created_at),
+  'updated_at':stamp(record.updated_at)
+ }
+
+def audit(db, actor, action, module, record_id=None, detail=''):
+ db.add(Audit(
+  actor=actor or 'Administrador',
+  action=action,
+  module=module,
+  record_id=record_id,
+  detail=detail or ''
+ ))
 class Record(Base):
  __tablename__='records'; id=Column(Integer,primary_key=True); module=Column(String(40),index=True,nullable=False); data=Column(JSON,nullable=False,default=dict); created_at=Column(DateTime,default=lambda:datetime.now(timezone.utc)); updated_at=Column(DateTime,default=lambda:datetime.now(timezone.utc),onupdate=lambda:datetime.now(timezone.utc))
 class Audit(Base):
