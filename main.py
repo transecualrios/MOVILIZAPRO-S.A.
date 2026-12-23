@@ -9,8 +9,13 @@ from sqlalchemy.orm import declarative_base, sessionmaker
 from openpyxl import Workbook
 
 DB=os.getenv('DATABASE_URL','sqlite:///./movilizapro.db')
-if DB.startswith('postgres://'): DB=DB.replace('postgres://','postgresql://',1)
-if DB.startswith('postgresql://') and 'sslmode' not in DB: DB += ('&' if '?' in DB else '?')+'sslmode=require'
+# Render PostgreSQL: use psycopg v3 (installed in requirements.txt), not psycopg2.
+if DB.startswith('postgres://'):
+    DB=DB.replace('postgres://','postgresql+psycopg://',1)
+elif DB.startswith('postgresql://'):
+    DB=DB.replace('postgresql://','postgresql+psycopg://',1)
+if DB.startswith('postgresql+psycopg://') and 'sslmode' not in DB:
+    DB += ('&' if '?' in DB else '?')+'sslmode=require'
 engine=create_engine(DB,connect_args={'check_same_thread':False} if DB.startswith('sqlite') else {},pool_pre_ping=True)
 Session=sessionmaker(bind=engine,autoflush=False,autocommit=False)
 Base=declarative_base()
