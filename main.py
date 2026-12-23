@@ -1,5 +1,5 @@
 import os, json, io
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,10 +29,95 @@ app=FastAPI(title='MOVILIZAPRO S.A.')
 app.mount('/static',StaticFiles(directory='static'),name='static')
 class Input(BaseModel): data:dict=Field(default_factory=dict); actor:str='Administrador'
 def stamp(x): return x.isoformat() if x else None
-def audit(db,actor,action,module,rid=None,detail=''): db.add(Audit(actor=actor or 'Administrador',action=action,module=module,record_id=rid,detail=detail))
-def serial(r): return {'id':r.id,'data':r.data,'created_at':stamp(r.created_at),'updated_at':stamp(r.updated_at)}
+
+def money(v):
+ try: return round(max(0.0, float(v or 0)), 2)
+ except (TypeError, ValueError): return 0.0
+
+def split_plates(value):
+ if isinstance(value, list): return [str(x).strip() for x in value if str(x).strip()]
+ return [x.strip() for x in str(value or '').split(',') if x.strip()]
+
+def liquidation_net(d):
+ # Prefer an explicit net value; migrate legacy records using base minus commission.
+ if 'neto' in d: return money(d.get('neto'))
+ if 'base' in d:
+  base=money(d.get('base')); rate=float(d.get('porcentaje', 12) or 0)
+  return money(base-base*rate/100)
+ return money(d.get('total'))
+
+def recalculate_payments(db, owner):
+ """Rebuild payment and approved-discount allocations in order, avoiding double application."""
+ liquidations=db.query(Record).filter_by(module='liquidaciones').order_by(Record.id.asc()).all()
+ liquidations=[r for r in liquidations if str((r.data or {}).get('propietario','')).strip()==str(owner or '').strip()]
+ payments=db.query(Record).filter_by(module='pagos').order_by(Record.id.asc()).all()
+ payments=[r for r in payments if str((r.data or {}).get('propietario','')).strip()==str(owner or '').strip()]
+ discounts=db.query(Record).filter_by(module='descuentos').order_by(Record.id.asc()).all()
+ discounts=[r for r in discounts if str((r.data or {}).get('propietario','')).strip()==str(owner or '').strip() and (r.data or {}).get('estado')=='Aprobado']
+ paid_by_id={r.id:0.0 for r in liquidations}
+ discount_by_id={r.id:0.0 for r in liquidations}
+ def candidates_for(wanted):
+  result=[]
+  for liq in liquidations:
+   lplates=set(split_plates((liq.data or {}).get('placas')))
+   if wanted and lplates and not (wanted & lplates): continue
+   if wanted and not lplates: continue
+   result.append(liq)
+  return result
+ for payment in payments:
+  d=dict(payment.data or {}); d['aplicaciones']=[]
+  amount=money(d.get('valor')) if d.get('estado') not in ('Rechazado','Anulado') else 0.0
+  for liq in candidates_for(set(split_plates(d.get('placas')))):
+   due=max(0.0,liquidation_net(liq.data or {})-paid_by_id[liq.id]-discount_by_id[liq.id])
+   applied=money(min(amount,due))
+   if applied>0:
+    paid_by_id[liq.id]=money(paid_by_id[liq.id]+applied); amount=money(amount-applied)
+    d['aplicaciones'].append({'liquidacion_id':liq.id,'valor':applied})
+   if amount<=0: break
+  d['valor_sin_asignar']=money(amount); payment.data=d
+ for discount in discounts:
+  d=dict(discount.data or {}); d['aplicaciones_descuento']=[]
+  installment=money(d.get('valor_cuota') or d.get('valor_total'))
+  installments=max(1,int(d.get('cuotas_aplicadas',1) or 1))
+  amount=money(min(money(d.get('valor_total')),installment*installments))
+  wanted=set(split_plates(d.get('placa')))
+  for liq in candidates_for(wanted):
+   due=max(0.0,liquidation_net(liq.data or {})-paid_by_id[liq.id]-discount_by_id[liq.id])
+   applied=money(min(amount,due))
+   if applied>0:
+    discount_by_id[liq.id]=money(discount_by_id[liq.id]+applied); amount=money(amount-applied)
+    d['aplicaciones_descuento'].append({'liquidacion_id':liq.id,'valor':applied})
+   if amount<=0: break
+  d['valor_sin_asignar']=money(amount); d['aplicado']=money(sum(x['valor'] for x in d['aplicaciones_descuento'])); discount.data=d
+ for liq in liquidations:
+  d=dict(liq.data or {}); total=liquidation_net(d); paid=money(paid_by_id[liq.id]); discounted=money(discount_by_id[liq.id])
+  balance=money(max(0,total-paid-discounted))
+  d.update({'base':money(d.get('base')),'comision':money(d.get('comision', money(d.get('base'))*float(d.get('porcentaje',12) or 0)/100)),
+            'neto':total,'total':total,'pagado':paid,'descuentos_aplicados':discounted,'saldo':balance,
+            'estado':'Pagado' if balance<=0 else ('Pago parcial' if paid+discounted>0 else 'Pendiente')})
+  liq.data=d
+# Normalize legacy liquidations created by the earlier build (which added commission).
+with Session() as _db:
+ _owners=set()
+ for _r in _db.query(Record).filter_by(module='liquidaciones').all():
+  _d=dict(_r.data or {})
+  if 'neto' not in _d and 'base' in _d:
+   _base=money(_d.get('base')); _rate=8 if _d.get('periodo')=='Mensual' else 12
+   _commission=money(_base*_rate/100); _net=money(_base-_commission)
+   _d.update({'porcentaje':_rate,'comision':_commission,'neto':_net,'total':_net})
+   _r.data=_d
+  _owners.add((_r.data or {}).get('propietario'))
+ for _r in _db.query(Record).filter_by(module='pagos').all(): _owners.add((_r.data or {}).get('propietario'))
+ for _r in _db.query(Record).filter_by(module='descuentos').all(): _owners.add((_r.data or {}).get('propietario'))
+ for _owner in _owners:
+  if _owner is not None: recalculate_payments(_db,_owner)
+ _db.commit()
+
 @app.get('/',response_class=HTMLResponse)
-def home(): return FileResponse('static/index.html')
+def home():
+ path='static/index.html'
+ if not os.path.exists(path): path='static/MOVILIZAPRO_index_corregido.html'
+ return FileResponse(path)
 @app.get('/api/records/{module}')
 def records(module:str):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
@@ -41,14 +126,43 @@ def records(module:str):
 def create(module:str,b:Input):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db:
-  r=Record(module=module,data=b.data); db.add(r); db.flush(); audit(db,b.actor,'INGRESO',module,r.id,json.dumps(b.data,ensure_ascii=False)); db.commit(); db.refresh(r); return serial(r)
+  data=dict(b.data or {})
+  if module=='liquidaciones':
+   base=money(data.get('base')); rate=8 if data.get('periodo')=='Mensual' else 12
+   commission=money(base*rate/100); net=money(base-commission)
+   data.update({'porcentaje':rate,'comision':commission,'neto':net,'total':net,'pagado':0,'saldo':net,'estado':'Pendiente'})
+  if module=='descuentos':
+   data['estado']='Pendiente de aprobación'; data['aprobado']=False; data['aplicado']=0
+  if module=='pagos':
+   data['estado']='Confirmado'; data['motivo']=''; data['aplicaciones']=[]
+  r=Record(module=module,data=data); db.add(r); db.flush()
+  if module=='pagos': recalculate_payments(db,data.get('propietario'))
+  elif module=='liquidaciones': recalculate_payments(db,data.get('propietario'))
+  audit(db,b.actor,'INGRESO',module,r.id,json.dumps(data,ensure_ascii=False)); db.commit(); db.refresh(r); return serial(r)
+
 @app.put('/api/records/{module}/{rid}')
 def update(module:str,rid:int,b:Input):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db:
   r=db.query(Record).filter_by(module=module,id=rid).first()
   if not r: raise HTTPException(404,'Registro no encontrado')
-  old=r.data; r.data=b.data; audit(db,b.actor,'MODIFICACIÓN',module,rid,'Anterior: '+json.dumps(old,ensure_ascii=False)+' | Nuevo: '+json.dumps(b.data,ensure_ascii=False)); db.commit(); return serial(r)
+  old=dict(r.data or {}); data=dict(b.data or {})
+  if module=='liquidaciones':
+   base=money(data.get('base')); rate=8 if data.get('periodo')=='Mensual' else 12
+   commission=money(base*rate/100); net=money(base-commission)
+   data.update({'porcentaje':rate,'comision':commission,'neto':net,'total':net})
+  if module=='pagos':
+   data['aplicaciones']=[]; data['valor_sin_asignar']=0
+  if module=='descuentos':
+   # Editing a discount never silently approves or applies it.
+   data['estado']='Pendiente de aprobación'; data['aprobado']=False; data['aplicado']=0
+  r.data=data
+  if module in ('pagos','liquidaciones','descuentos'):
+   recalculate_payments(db,old.get('propietario'))
+   if data.get('propietario')!=old.get('propietario'): recalculate_payments(db,data.get('propietario'))
+  audit(db,b.actor,'MODIFICACIÓN',module,rid,'Anterior: '+json.dumps(old,ensure_ascii=False)+' | Nuevo: '+json.dumps(data,ensure_ascii=False))
+  db.commit(); db.refresh(r); return serial(r)
+
 @app.delete('/api/records/{module}/{rid}')
 def delete(module:str,rid:int,request:Request):
  if module not in MODULES or module=='usuarios': raise HTTPException(403,'No se permite eliminar este registro')
@@ -56,7 +170,70 @@ def delete(module:str,rid:int,request:Request):
  with Session() as db:
   r=db.query(Record).filter_by(module=module,id=rid).first()
   if not r: raise HTTPException(404,'Registro no encontrado')
-  detail=json.dumps(r.data,ensure_ascii=False); db.delete(r); audit(db,actor,'ELIMINACIÓN',module,rid,detail); db.commit(); return {'ok':True}
+  owner=(r.data or {}).get('propietario')
+  detail=json.dumps(r.data,ensure_ascii=False); db.delete(r); db.flush()
+  if module in ('pagos','liquidaciones','descuentos'): recalculate_payments(db,owner)
+  audit(db,actor,'ELIMINACIÓN',module,rid,detail); db.commit(); return {'ok':True}
+
+@app.post('/api/discounts/{rid}/approve')
+def approve_discount(rid:int,b:Input):
+ with Session() as db:
+  r=db.query(Record).filter_by(module='descuentos',id=rid).first()
+  if not r: raise HTTPException(404,'Descuento no encontrado')
+  d=dict(r.data or {})
+  if d.get('estado')=='Aprobado': raise HTTPException(400,'Este descuento ya fue aprobado')
+  today=datetime.now(timezone.utc).date()
+  try: first_date=date.fromisoformat(str(d.get('fecha') or today.isoformat())[:10])
+  except ValueError: first_date=today
+  frequency=d.get('frecuencia','Mensual')
+  next_date=first_date+timedelta(days=7 if frequency=='Semanal' else 30)
+  installments=max(1,int(d.get('cuotas') or 1))
+  d.update({'estado':'Aprobado','aprobado':True,'aprobado_por':b.actor or 'Administrador',
+            'fecha_aprobacion':datetime.now(timezone.utc).isoformat(),'cuotas_aplicadas':1,
+            'cuota_actual':'1/'+str(installments),
+            'proxima_fecha':next_date.isoformat() if installments>1 else None})
+  r.data=d
+  recalculate_payments(db,d.get('propietario'))
+  audit(db,b.actor,'APROBACIÓN','descuentos',rid,json.dumps(d,ensure_ascii=False))
+  db.commit(); db.refresh(r); return serial(r)
+
+@app.post('/api/discounts/{rid}/apply-next')
+def apply_next_discount_installment(rid:int,b:Input):
+ with Session() as db:
+  r=db.query(Record).filter_by(module='descuentos',id=rid).first()
+  if not r: raise HTTPException(404,'Descuento no encontrado')
+  d=dict(r.data or {})
+  if d.get('estado')!='Aprobado': raise HTTPException(400,'El descuento debe estar aprobado')
+  total_installments=max(1,int(d.get('cuotas') or 1))
+  applied_installments=int(d.get('cuotas_aplicadas') or 1)
+  if applied_installments>=total_installments: raise HTTPException(400,'Todas las cuotas ya fueron aplicadas')
+  due_date=d.get('proxima_fecha')
+  today=datetime.now(timezone.utc).date()
+  try: due=date.fromisoformat(str(due_date)[:10])
+  except (TypeError,ValueError): due=today
+  if due>today: raise HTTPException(400,'La próxima cuota todavía no tiene fecha de aplicación')
+  applied_installments+=1
+  frequency=d.get('frecuencia','Mensual')
+  next_date=due+timedelta(days=7 if frequency=='Semanal' else 30)
+  d['cuotas_aplicadas']=applied_installments
+  d['cuota_actual']=str(applied_installments)+'/'+str(total_installments)
+  d['proxima_fecha']=next_date.isoformat() if applied_installments<total_installments else None
+  r.data=d
+  recalculate_payments(db,d.get('propietario'))
+  audit(db,b.actor,'APLICACIÓN DE CUOTA','descuentos',rid,json.dumps(d,ensure_ascii=False))
+  db.commit(); db.refresh(r); return serial(r)
+
+@app.post('/api/discounts/{rid}/reject')
+def reject_discount(rid:int,b:Input):
+ with Session() as db:
+  r=db.query(Record).filter_by(module='descuentos',id=rid).first()
+  if not r: raise HTTPException(404,'Descuento no encontrado')
+  d=dict(r.data or {})
+  if d.get('estado')=='Aprobado': raise HTTPException(400,'No se puede rechazar un descuento ya aprobado')
+  d.update({'estado':'Rechazado','aprobado':False,'aplicado':0})
+  r.data=d; audit(db,b.actor,'RECHAZO','descuentos',rid,json.dumps(d,ensure_ascii=False))
+  db.commit(); db.refresh(r); return serial(r)
+
 @app.get('/api/summary')
 def summary():
  with Session() as db:

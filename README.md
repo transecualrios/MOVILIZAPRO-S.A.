@@ -1,21 +1,25 @@
-# MOVILIZAPRO S.A. — Paquete inicial para GitHub y Render
+# MOVILIZAPRO S.A. — paquete corregido para GitHub y Render
 
 ## Contenido
 - Aplicación web adaptable a computadora y celular.
 - Módulos: Resumen, Propietarios, Unidades, Liquidaciones, Pagos, Descuentos, Ficha de Propietario, Usuarios y Auditoría.
-- Base de datos PostgreSQL en Render (SQLite para ejecución local).
+- PostgreSQL en Render y SQLite para pruebas locales.
 - Registro, edición y eliminación de registros operativos con auditoría.
-- En Usuarios: **Restablecer todo** (con confirmación) y **Extraer a Excel** (archivo XLSX con hojas por módulo y auditoría).
-- Base inicialmente vacía en los módulos operativos. Se crea únicamente el registro de la cuenta principal dentro de Usuarios.
+- Exportación a Excel y restablecimiento de datos operativos.
+
+## Correcciones incluidas
+- La página principal ahora se sirve desde `static/index.html`, incluido en este paquete.
+- Comisión: semanal 12% y mensual 8%. Se descuenta del valor ingresado. Se muestran valor bruto, comisión, neto, pagos aplicados y saldo.
+- Pagos: los pagos confirmados se distribuyen automáticamente entre las liquidaciones de ese propietario y las placas seleccionadas, en orden de registro. Una liquidación queda Pagada cuando su saldo llega a cero y Pago parcial si queda saldo.
+- Rechazar un pago revierte sus aplicaciones y recalcula los saldos.
+- Descuentos: nacen como Pendiente de aprobación. Aprobar aplica la primera cuota al saldo de la liquidación correspondiente; se muestra la próxima fecha según frecuencia semanal o mensual. En la fecha indicada se puede aplicar la siguiente cuota. Rechazar no afecta el saldo.
+- Los datos de liquidaciones de versiones anteriores se normalizan al iniciar, usando valor bruto menos comisión. Los pagos existentes se vuelven a distribuir al iniciar.
 
 ## Despliegue
-1. Descarga y descomprime el ZIP.
-2. Sube el contenido de la carpeta `MOVILIZAPRO_FINAL` a un repositorio nuevo de GitHub.
-3. En Render elige **New > Blueprint**, conecta el repositorio y confirma la creación del servicio y la base PostgreSQL que define `render.yaml`.
-4. Espera a que termine el despliegue y abre la URL que Render asigne.
+1. Descomprime el ZIP.
+2. Sube el contenido de esta carpeta a tu repositorio de GitHub (incluyendo `main.py`, `Dockerfile`, `render.yaml`, `requirements.txt` y `static/`).
+3. En Render, ejecuta un nuevo despliegue del servicio conectado al repositorio.
+4. Espera a que termine y prueba primero con datos de prueba.
 
-## Importante antes de usar con información real
-Este paquete es una **base funcional inicial**, no debe considerarse todavía un sistema de producción. La interfaz incluye administración básica de registros, exportación, restablecimiento y bitácora; aún requiere completar y validar autenticación segura, autorización real por usuario, aprobaciones de eliminación, reglas financieras completas (comisiones, cuotas, rechazos de cheques y saldos consolidados), adjuntos y notificaciones. El nombre “Administrador principal” en Usuarios es un registro de referencia, no una cuenta de inicio de sesión autenticada. No cargues datos sensibles ni uses el sistema para operaciones reales hasta completar esas protecciones.
-
-## Base vacía
-Al iniciar, no se insertan propietarios, unidades, liquidaciones, pagos ni descuentos. El restablecimiento elimina esos datos, conserva el registro marcado como administrador principal y mantiene la auditoría.
+## Importante
+Este paquete mejora la lógica financiera solicitada, pero el proyecto original no incluye autenticación segura ni permisos reales por usuario. Por eso, aunque la pantalla identifique las acciones como realizadas por “Administrador”, los endpoints todavía no verifican la identidad del usuario. No lo uses con datos sensibles ni operaciones reales hasta implementar inicio de sesión y autorización segura. Haz una copia de seguridad de la base de datos antes de desplegar esta versión, especialmente si ya contiene movimientos.
