@@ -432,6 +432,20 @@ def summary():
  with Session() as db:
   counts={m:db.query(Record).filter_by(module=m).count() for m in MODULES}
   return {'counts':counts,'total_propietarios':counts['propietarios'],'total_unidades':counts['unidades']}
+@app.post('/api/audit/reset')
+def reset_audit(b:Input,request:Request):
+ if b.data.get('confirmacion')!='BORRAR HISTORIAL':
+  raise HTTPException(400,'Confirmación incorrecta. Escriba BORRAR HISTORIAL.')
+ with Session() as db:
+  actor=_require_admin(request,db)
+  # Se elimina únicamente el historial; se conserva un evento de trazabilidad
+  # para dejar constancia de quién realizó la limpieza.
+  db.query(Audit).delete(synchronize_session=False)
+  audit(db,actor,'HISTORIAL RESTABLECIDO','auditoria',None,
+        'Se limpió el historial de auditoría. Los datos operativos y usuarios se conservaron.')
+  db.commit()
+ return {'ok':True,'message':'Historial limpiado. Se conservó un nuevo registro de trazabilidad; los demás datos no fueron modificados.'}
+
 @app.get('/api/audit')
 def audit_list():
  with Session() as db:
