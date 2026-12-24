@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, JSON, Text
 from sqlalchemy.orm import declarative_base, sessionmaker
+from sqlalchemy import func
 from openpyxl import Workbook
 
 DB=os.getenv('DATABASE_URL','sqlite:///./movilizapro.db')
@@ -55,9 +56,15 @@ with Session() as _auth_db:
   _auth_db.commit()
 # Cuenta principal visible en el módulo Usuarios; los demás módulos comienzan vacíos.
 with Session() as _db:
- if not _db.query(Record).filter_by(module='usuarios').first():
-  _db.add(Record(module='usuarios',data={'usuario':'Administrador principal','rol':'Administrador','permisos':'Todos los módulos','principal':True}))
-  _db.commit()
+ _user_records=_db.query(Record).filter_by(module='usuarios').order_by(Record.id.asc()).all()
+ _principal=next((x for x in _user_records if (x.data or {}).get('principal')),None)
+ if not _principal:
+  _principal=Record(module='usuarios',data={'usuario':'Administrador principal','rol':'Administrador','permisos':'Todos los módulos','principal':True})
+  _db.add(_principal); _db.flush()
+ _first_auth=_db.query(AuthUser).order_by(AuthUser.id.asc()).first()
+ if _first_auth and not (_principal.data or {}).get('login_username'):
+  _pd=dict(_principal.data or {}); _pd['login_username']=_first_auth.username; _principal.data=_pd
+ _db.commit()
 app=FastAPI(title='MOVILIZAPRO S.A.')
 app.mount('/static',StaticFiles(directory='static'),name='static')
 class Input(BaseModel): data:dict=Field(default_factory=dict); actor:str='Administrador'
@@ -85,7 +92,7 @@ def _valid_user(request):
   username,expires=raw.rsplit('|',1)
   if int(expires)<int(time.time()): return None
   with Session() as db:
-   user=db.query(AuthUser).filter_by(username=username).first()
+   user=db.query(AuthUser).filter(func.lower(AuthUser.username)==username.lower()).first()
    return user.username if user else None
  except Exception:
   return None
@@ -120,12 +127,16 @@ def auth_status():
 
 @app.post('/api/auth/setup')
 def auth_setup(b:LoginInput):
- username=b.username.strip()
+ username=b.username.strip().lower()
  if len(username)<3 or len(username)>80: raise HTTPException(400,'El usuario debe tener entre 3 y 80 caracteres.')
  if len(b.password)<10: raise HTTPException(400,'La contraseña debe tener al menos 10 caracteres.')
  with Session() as db:
   if db.query(AuthUser).count()>0: raise HTTPException(403,'La cuenta administradora ya fue creada. Inicie sesión.')
   db.add(AuthUser(username=username,password_hash=_password_hash(b.password)))
+  principal=db.query(Record).filter_by(module='usuarios').all()
+  primary=next((x for x in principal if (x.data or {}).get('principal')),None)
+  if primary:
+   pd=dict(primary.data or {}); pd['login_username']=username; primary.data=pd
   audit(db,username,'CONFIGURACIÓN DE ACCESO','seguridad',None,'Se creó la cuenta administradora inicial.')
   db.commit()
  response=JSONResponse({'ok':True,'username':username})
@@ -135,7 +146,7 @@ def auth_setup(b:LoginInput):
 @app.post('/api/auth/login')
 def auth_login(b:LoginInput):
  with Session() as db:
-  user=db.query(AuthUser).filter_by(username=b.username.strip()).first()
+  user=db.query(AuthUser).filter(func.lower(AuthUser.username)==b.username.strip().lower()).first()
   if not user or not _password_ok(b.password,user.password_hash): raise HTTPException(401,'Usuario o contraseña incorrectos.')
   username=user.username
  response=JSONResponse({'ok':True,'username':username})
@@ -153,6 +164,32 @@ def auth_me(request:Request):
  username=_valid_user(request)
  if not username: raise HTTPException(401,'Sesión no iniciada.')
  return {'username':username}
+
+def _require_admin(request, db):
+ username=_valid_user(request)
+ if not username: raise HTTPException(401,'Sesión no iniciada.')
+ account=db.query(Record).filter_by(module='usuarios').all()
+ is_admin=any((r.data or {}).get('login_username','').lower()==username.lower() and (r.data or {}).get('rol')=='Administrador' for r in account)
+ if not is_admin: raise HTTPException(403,'Solo un administrador puede administrar cuentas y contraseñas.')
+ return username
+
+class PasswordResetInput(BaseModel): password:str
+
+@app.post('/api/users/{rid}/reset-password')
+def reset_user_password(rid:int,b:PasswordResetInput,request:Request):
+ if len(b.password)<10: raise HTTPException(400,'La contraseña debe tener al menos 10 caracteres.')
+ with Session() as db:
+  actor=_require_admin(request,db)
+  record=db.query(Record).filter_by(module='usuarios',id=rid).first()
+  if not record: raise HTTPException(404,'Usuario no encontrado.')
+  username=(record.data or {}).get('login_username')
+  if not username: raise HTTPException(400,'Este registro todavía no tiene una cuenta de acceso. Edítelo y asígnele usuario y contraseña.')
+  user=db.query(AuthUser).filter(func.lower(AuthUser.username)==username.lower()).first()
+  if not user: raise HTTPException(404,'No se encontró la cuenta de acceso asociada.')
+  user.password_hash=_password_hash(b.password)
+  audit(db,actor,'RESTABLECIMIENTO DE CONTRASEÑA','usuarios',rid,'Se restableció la contraseña de '+username)
+  db.commit()
+ return {'ok':True,'message':'Contraseña restablecida correctamente.'}
 def stamp(x): return x.isoformat() if x else None
 
 def money(v):
@@ -250,10 +287,19 @@ def records(module:str):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db: return [serial(r) for r in db.query(Record).filter_by(module=module).order_by(Record.id.desc()).all()]
 @app.post('/api/records/{module}')
-def create(module:str,b:Input):
+def create(module:str,b:Input,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db:
   data=dict(b.data or {})
+  if module=='usuarios':
+   actor=_require_admin(request,db)
+   login_name=str(data.pop('login_username','') or '').strip().lower()
+   password=str(data.pop('password','') or '')
+   if len(login_name)<3 or len(login_name)>80: raise HTTPException(400,'El usuario de acceso debe tener entre 3 y 80 caracteres.')
+   if len(password)<10: raise HTTPException(400,'La contraseña debe tener al menos 10 caracteres.')
+   if db.query(AuthUser).filter(func.lower(AuthUser.username)==login_name).first(): raise HTTPException(409,'Ese nombre de usuario ya existe. Elija otro.')
+   data['login_username']=login_name
+   db.add(AuthUser(username=login_name,password_hash=_password_hash(password)))
   if module=='liquidaciones':
    base=money(data.get('base')); rate=8 if data.get('periodo')=='Mensual' else 12
    commission=money(base*rate/100); net=money(base-commission)
@@ -268,12 +314,32 @@ def create(module:str,b:Input):
   audit(db,b.actor,'INGRESO',module,r.id,json.dumps(data,ensure_ascii=False)); db.commit(); db.refresh(r); return serial(r)
 
 @app.put('/api/records/{module}/{rid}')
-def update(module:str,rid:int,b:Input):
+def update(module:str,rid:int,b:Input,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db:
   r=db.query(Record).filter_by(module=module,id=rid).first()
   if not r: raise HTTPException(404,'Registro no encontrado')
   old=dict(r.data or {}); data=dict(b.data or {})
+  if module=='usuarios':
+   actor=_require_admin(request,db)
+   login_name=str(data.pop('login_username',old.get('login_username','')) or '').strip().lower()
+   password=str(data.pop('password','') or '')
+   old_login=str(old.get('login_username','')).lower()
+   if not login_name: login_name=old_login
+   if old.get('principal') and data.get('rol')!='Administrador': raise HTTPException(400,'La cuenta principal debe conservar el rol Administrador.')
+   if not old_login:
+    if len(login_name)<3 or len(login_name)>80: raise HTTPException(400,'El usuario de acceso debe tener entre 3 y 80 caracteres.')
+    if len(password)<10: raise HTTPException(400,'Para asignar el primer acceso se requiere una contraseña de al menos 10 caracteres.')
+    if db.query(AuthUser).filter(func.lower(AuthUser.username)==login_name).first(): raise HTTPException(409,'Ese nombre de usuario ya existe. Elija otro.')
+    auth=AuthUser(username=login_name,password_hash=_password_hash(password)); db.add(auth)
+   else:
+    if login_name!=old_login: raise HTTPException(400,'El nombre de acceso no se puede cambiar desde esta pantalla. Para cambiarlo debe crearse otra cuenta.')
+    auth=db.query(AuthUser).filter(func.lower(AuthUser.username)==old_login).first()
+    if not auth: raise HTTPException(404,'No existe una cuenta de acceso asociada a este usuario.')
+    if password:
+     if len(password)<10: raise HTTPException(400,'La contraseña debe tener al menos 10 caracteres.')
+     auth.password_hash=_password_hash(password)
+   data['login_username']=login_name
   if module=='liquidaciones':
    base=money(data.get('base')); rate=8 if data.get('periodo')=='Mensual' else 12
    commission=money(base*rate/100); net=money(base-commission)
