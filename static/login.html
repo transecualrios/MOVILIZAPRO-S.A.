@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MOVILIZAPRO S.A. | Plataforma de Gestión Contable</title>
+<style>
+:root{--navy:#10243a;--navy2:#193b59;--gold:#c9a45c;--ink:#203247;--muted:#718096}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:28px 18px;background:radial-gradient(ellipse at 15% 10%,#294a68 0,transparent 38%),linear-gradient(135deg,#091827,#102b43 58%,#173956);font:15px 'Segoe UI',Arial,sans-serif;color:var(--ink)}
+.shell{width:min(460px,100%)}
+.card{background:#fff;border-radius:18px;padding:38px 40px 32px;box-shadow:0 24px 70px #0005;border:1px solid #ffffff40}
+.brand{text-align:center;margin-bottom:30px}
+.brand-mark{width:58px;height:58px;margin:0 auto 15px;border:1.5px solid var(--gold);border-radius:15px;display:grid;place-items:center;background:linear-gradient(145deg,#fffdf8,#f4ead5);color:var(--navy);font-size:20px;font-weight:900;letter-spacing:-1px;box-shadow:0 5px 15px #10243a12}
+.brand-name{margin:0;color:var(--navy);font-size:25px;line-height:1.2;font-weight:800;letter-spacing:1.2px}
+.brand-subtitle{margin:9px 0 0;color:#98763e;font-size:12px;line-height:1.5;font-weight:750;letter-spacing:1.45px;text-transform:uppercase}
+.brand-rule{width:76px;height:2px;background:var(--gold);margin:17px auto 0;border-radius:2px}
+.eyebrow{text-align:center;font-size:10px;letter-spacing:2.2px;color:#9b793e;font-weight:800}
+.card h1{text-align:center;font-size:23px;color:var(--navy);margin:8px 0 7px}
+.desc{text-align:center;font-size:13px;color:var(--muted);line-height:1.55;margin:0 0 25px}
+.field{margin:16px 0}.field label{display:block;font-size:12px;font-weight:700;color:#536477;margin-bottom:7px}
+.field input{width:100%;padding:13px 14px;border:1px solid #dce2e9;border-radius:8px;font:14px 'Segoe UI',Arial;outline:none;transition:border .15s,box-shadow .15s}
+.field input:focus{border-color:var(--gold);box-shadow:0 0 0 3px #c9a45c25}
+.btn{width:100%;border:0;border-radius:8px;padding:14px;background:var(--navy);color:white;font-weight:750;font-size:14px;cursor:pointer;margin-top:9px;transition:background .15s}
+.btn:hover{background:var(--navy2)}.btn:disabled{opacity:.65;cursor:wait}
+.error{color:#a94343;font-size:12px;min-height:18px;margin-top:12px;text-align:center}
+.hint{text-align:center;font-size:11px;color:var(--muted);line-height:1.55;margin-top:15px}
+.foot{text-align:center;color:#d2dce6;font-size:11px;margin-top:18px;letter-spacing:.3px}
+@media(max-width:480px){.card{padding:30px 23px 26px}.brand-name{font-size:22px}.brand-subtitle{font-size:10px;letter-spacing:1.1px}}
+</style>
+</head>
+<body>
+<main class="shell">
+<section class="card">
+<header class="brand">
+<div class="brand-mark" aria-hidden="true">MP</div>
+<h2 class="brand-name">MOVILIZAPRO S.A.</h2>
+<p class="brand-subtitle">PLATAFORMA DE GESTIÓN CONTABLE</p>
+<div class="brand-rule"></div>
+</header>
+<div class="eyebrow">ACCESO SEGURO</div>
+<h1 id="heading">Iniciar sesión</h1>
+<p class="desc" id="desc">Ingrese su usuario y contraseña para acceder a la plataforma.</p>
+<form id="loginForm">
+<div class="field"><label for="username">Usuario</label><input id="username" name="username" autocomplete="username" required minlength="3"></div>
+<div class="field"><label for="password">Contraseña</label><input id="password" name="password" type="password" autocomplete="current-password" required></div>
+<button class="btn" id="submitBtn">Ingresar</button>
+<div class="error" id="error" role="alert"></div>
+</form>
+<div class="hint" id="hint">Su sesión permanecerá activa durante 12 horas. No comparta sus credenciales.</div>
+</section>
+<div class="foot">MOVILIZAPRO S.A. · Plataforma de Gestión Contable</div>
+</main>
+<script>
+const form=document.getElementById('loginForm'),heading=document.getElementById('heading'),desc=document.getElementById('desc'),hint=document.getElementById('hint'),btn=document.getElementById('submitBtn'),pass=document.getElementById('password');let setup=false;
+(async()=>{try{let r=await fetch('/auth/status');let d=await r.json();setup=!d.configured;if(setup){heading.textContent='Crear acceso administrador';desc.textContent='Esta configuración inicial se realiza una sola vez. Cree el usuario y la contraseña que utilizará para ingresar.';pass.minLength=10;pass.autocomplete='new-password';hint.textContent='La contraseña debe tener al menos 10 caracteres. Guarde sus credenciales en un lugar seguro.';btn.textContent='Crear cuenta e ingresar';}}catch(e){document.getElementById('error').textContent='No se pudo verificar el servicio. Recargue la página.'}})();
+form.addEventListener('submit',async e=>{e.preventDefault();let error=document.getElementById('error');error.textContent='';btn.disabled=true;btn.textContent='Verificando...';try{let r=await fetch(setup?'/api/auth/setup':'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:form.username.value,password:form.password.value})});let d=await r.json();if(!r.ok)throw Error(d.detail||'No se pudo iniciar sesión.');location.href='/';}catch(err){error.textContent=err.message;btn.disabled=false;btn.textContent=setup?'Crear cuenta e ingresar':'Ingresar';}});
+</script></body></html>
+</body>
+</html>

@@ -23,3 +23,16 @@
 
 ## Importante
 Este paquete mejora la lógica financiera solicitada, pero el proyecto original no incluye autenticación segura ni permisos reales por usuario. Por eso, aunque la pantalla identifique las acciones como realizadas por “Administrador”, los endpoints todavía no verifican la identidad del usuario. No lo uses con datos sensibles ni operaciones reales hasta implementar inicio de sesión y autorización segura. Haz una copia de seguridad de la base de datos antes de desplegar esta versión, especialmente si ya contiene movimientos.
+
+## Acceso con usuario y contraseña
+
+La aplicación ahora muestra una pantalla de acceso antes de abrir el panel principal.
+
+- En el primer ingreso, la pantalla solicitará crear la cuenta administradora inicial.
+- El usuario debe tener al menos 3 caracteres y la contraseña al menos 10 caracteres.
+- Después de crearla, esa misma cuenta se utilizará para los siguientes ingresos.
+- La sesión se mantiene hasta 12 horas y se puede cerrar desde el botón **Cerrar sesión**.
+- Las contraseñas se guardan mediante derivación PBKDF2; no se guardan en texto visible.
+- Las rutas de datos y el archivo de la aplicación quedan protegidos por sesión.
+
+**Importante:** conserve el usuario y la contraseña creados. Si pierde esas credenciales, no elimine ni reinicie la base de datos; solicite un procedimiento de recuperación.

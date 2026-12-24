@@ -1,7 +1,7 @@
-import os, json, io
+import os, json, io, hmac, hashlib, secrets, base64, time
 from datetime import datetime, timezone, timedelta, date
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
+from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, JSON, Text
@@ -43,7 +43,16 @@ class Record(Base):
  __tablename__='records'; id=Column(Integer,primary_key=True); module=Column(String(40),index=True,nullable=False); data=Column(JSON,nullable=False,default=dict); created_at=Column(DateTime,default=lambda:datetime.now(timezone.utc)); updated_at=Column(DateTime,default=lambda:datetime.now(timezone.utc),onupdate=lambda:datetime.now(timezone.utc))
 class Audit(Base):
  __tablename__='audit'; id=Column(Integer,primary_key=True); actor=Column(String(120),default='Administrador'); action=Column(String(80),nullable=False); module=Column(String(40),nullable=False); record_id=Column(Integer); detail=Column(Text,default=''); created_at=Column(DateTime,default=lambda:datetime.now(timezone.utc))
+class AuthUser(Base):
+ __tablename__='auth_users'; id=Column(Integer,primary_key=True); username=Column(String(80),unique=True,nullable=False,index=True); password_hash=Column(String(256),nullable=False); created_at=Column(DateTime,default=lambda:datetime.now(timezone.utc))
+class AppSetting(Base):
+ __tablename__='app_settings'; key=Column(String(80),primary_key=True); value=Column(Text,nullable=False)
 Base.metadata.create_all(engine)
+# La clave de sesión se conserva en PostgreSQL/SQLite y no cambia entre reinicios.
+with Session() as _auth_db:
+ if not _auth_db.query(AppSetting).filter_by(key='session_secret').first():
+  _auth_db.add(AppSetting(key='session_secret',value=secrets.token_hex(32)))
+  _auth_db.commit()
 # Cuenta principal visible en el módulo Usuarios; los demás módulos comienzan vacíos.
 with Session() as _db:
  if not _db.query(Record).filter_by(module='usuarios').first():
@@ -52,6 +61,98 @@ with Session() as _db:
 app=FastAPI(title='MOVILIZAPRO S.A.')
 app.mount('/static',StaticFiles(directory='static'),name='static')
 class Input(BaseModel): data:dict=Field(default_factory=dict); actor:str='Administrador'
+
+SESSION_COOKIE='movilizapro_session'
+SESSION_SECONDS=12*60*60
+
+def _session_secret():
+ with Session() as db:
+  row=db.query(AppSetting).filter_by(key='session_secret').first()
+  return (row.value if row else '').encode('utf-8')
+
+def _make_token(username):
+ payload=base64.urlsafe_b64encode(f'{username}|{int(time.time())+SESSION_SECONDS}'.encode()).decode().rstrip('=')
+ sig=hmac.new(_session_secret(),payload.encode(),hashlib.sha256).hexdigest()
+ return payload+'.'+sig
+
+def _valid_user(request):
+ token=request.cookies.get(SESSION_COOKIE,'')
+ try:
+  payload,sig=token.rsplit('.',1)
+  expected=hmac.new(_session_secret(),payload.encode(),hashlib.sha256).hexdigest()
+  if not hmac.compare_digest(sig,expected): return None
+  raw=base64.urlsafe_b64decode(payload+'='*((4-len(payload)%4)%4)).decode()
+  username,expires=raw.rsplit('|',1)
+  if int(expires)<int(time.time()): return None
+  with Session() as db:
+   user=db.query(AuthUser).filter_by(username=username).first()
+   return user.username if user else None
+ except Exception:
+  return None
+
+@app.middleware('http')
+async def require_login(request:Request, call_next):
+ path=request.url.path
+ protected=path.startswith('/api/') or path.startswith('/static/')
+ if protected and not path.startswith('/api/auth/') and not _valid_user(request):
+  return JSONResponse({'detail':'Sesión no iniciada. Ingrese con su usuario y contraseña.'},status_code=401)
+ return await call_next(request)
+
+class LoginInput(BaseModel): username:str; password:str
+
+def _password_hash(password, salt=None):
+ salt=salt or secrets.token_hex(16)
+ digest=hashlib.pbkdf2_hmac('sha256',password.encode('utf-8'),bytes.fromhex(salt),310000).hex()
+ return f'pbkdf2_sha256$310000${salt}${digest}'
+
+def _password_ok(password, encoded):
+ try:
+  scheme,iterations,salt,digest=encoded.split('$',3)
+  if scheme!='pbkdf2_sha256': return False
+  check=hashlib.pbkdf2_hmac('sha256',password.encode('utf-8'),bytes.fromhex(salt),int(iterations)).hex()
+  return hmac.compare_digest(check,digest)
+ except Exception: return False
+
+@app.get('/auth/status')
+def auth_status():
+ with Session() as db: configured=db.query(AuthUser).count()>0
+ return {'configured':configured}
+
+@app.post('/api/auth/setup')
+def auth_setup(b:LoginInput):
+ username=b.username.strip()
+ if len(username)<3 or len(username)>80: raise HTTPException(400,'El usuario debe tener entre 3 y 80 caracteres.')
+ if len(b.password)<10: raise HTTPException(400,'La contraseña debe tener al menos 10 caracteres.')
+ with Session() as db:
+  if db.query(AuthUser).count()>0: raise HTTPException(403,'La cuenta administradora ya fue creada. Inicie sesión.')
+  db.add(AuthUser(username=username,password_hash=_password_hash(b.password)))
+  audit(db,username,'CONFIGURACIÓN DE ACCESO','seguridad',None,'Se creó la cuenta administradora inicial.')
+  db.commit()
+ response=JSONResponse({'ok':True,'username':username})
+ response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='strict',max_age=SESSION_SECONDS,path='/')
+ return response
+
+@app.post('/api/auth/login')
+def auth_login(b:LoginInput):
+ with Session() as db:
+  user=db.query(AuthUser).filter_by(username=b.username.strip()).first()
+  if not user or not _password_ok(b.password,user.password_hash): raise HTTPException(401,'Usuario o contraseña incorrectos.')
+  username=user.username
+ response=JSONResponse({'ok':True,'username':username})
+ response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='strict',max_age=SESSION_SECONDS,path='/')
+ return response
+
+@app.post('/api/auth/logout')
+def auth_logout():
+ response=JSONResponse({'ok':True})
+ response.delete_cookie(SESSION_COOKIE,path='/')
+ return response
+
+@app.get('/api/auth/me')
+def auth_me(request:Request):
+ username=_valid_user(request)
+ if not username: raise HTTPException(401,'Sesión no iniciada.')
+ return {'username':username}
 def stamp(x): return x.isoformat() if x else None
 
 def money(v):
@@ -138,7 +239,9 @@ with Session() as _db:
  _db.commit()
 
 @app.get('/',response_class=HTMLResponse)
-def home():
+def home(request:Request):
+ if not _valid_user(request):
+  return FileResponse('static/login.html')
  path='static/index.html'
  if not os.path.exists(path): path='static/MOVILIZAPRO_index_corregido.html'
  return FileResponse(path)
