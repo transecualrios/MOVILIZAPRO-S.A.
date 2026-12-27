@@ -611,7 +611,9 @@ def reset(b:Input,request:Request):
   db.commit()
  return {'ok':True,'message':'Datos operativos eliminados. Se conservó el administrador principal y la auditoría.'}
 @app.get('/api/export')
-def export():
+def export(request:Request):
+ with Session() as db:
+  _require_admin(request,db)
  wb=Workbook(); wb.remove(wb.active)
  schemas={
   'propietarios':['nombres','cedula','telefono','correo'],
