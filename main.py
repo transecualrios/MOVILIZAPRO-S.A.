@@ -205,7 +205,7 @@ def auth_login(b:LoginInput):
 @app.post('/api/auth/logout')
 def auth_logout():
  response=JSONResponse({'ok':True})
- response.delete_cookie(SESSION_COOKIE,path='/')
+ response.delete_cookie(SESSION_COOKIE,path='/',secure=True,httponly=True,samesite='lax')
  return response
 
 @app.get('/api/auth/me')
