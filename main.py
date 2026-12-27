@@ -357,6 +357,20 @@ def validate_liquidation_data(data):
    raise HTTPException(400,'El respaldo no es válido o supera el límite de 8 MB.')
  return data
 
+@app.get('/api/liquidations/{rid}/backup')
+def liquidation_backup(rid:int):
+ with Session() as db:
+  record=db.query(Record).filter_by(module='liquidaciones',id=rid).first()
+  if not record: raise HTTPException(404,'Liquidación no encontrada.')
+  data=record.data or {}; encoded=data.get('respaldo_base64')
+  if not encoded or ',' not in encoded: raise HTTPException(404,'Esta liquidación no tiene respaldo adjunto.')
+  try: raw=base64.b64decode(encoded.split(',',1)[1],validate=True)
+  except Exception: raise HTTPException(500,'No se pudo leer el respaldo guardado.')
+  name=os.path.basename(str(data.get('respaldo_nombre') or 'respaldo'))
+  media=str(data.get('respaldo_tipo') or 'application/octet-stream')
+  disposition='inline' if media.startswith('image/') else 'attachment'
+  return StreamingResponse(io.BytesIO(raw),media_type=media,headers={'Content-Disposition':disposition+'; filename="'+name.replace('"','')+'"'})
+
 @app.post('/api/records/{module}')
 def create(module:str,b:Input,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
