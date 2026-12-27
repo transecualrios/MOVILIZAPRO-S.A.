@@ -569,7 +569,7 @@ def update(module:str,rid:int,b:Input,request:Request):
   r.data=data
   if module in ('pagos','liquidaciones','descuentos'):
    recalculate_payments(db,old.get('propietario'),old.get('propietario_id'))
-   if data.get('propietario')!=old.get('propietario'): recalculate_payments(db,data.get('propietario'),data.get('propietario_id'))
+   if data.get('propietario')!=old.get('propietario') or data.get('propietario_id')!=old.get('propietario_id'): recalculate_payments(db,data.get('propietario'),data.get('propietario_id'))
   audit(db,b.actor,'MODIFICACIÓN',module,rid,'Anterior: '+json.dumps(old,ensure_ascii=False)+' | Nuevo: '+json.dumps(data,ensure_ascii=False))
   db.commit(); db.refresh(r); return serial(r)
 
@@ -607,6 +607,7 @@ def approve_discount(rid:int,b:Input,request:Request):
   r=db.query(Record).filter_by(module='descuentos',id=rid).first()
   if not r: raise HTTPException(404,'Descuento no encontrado')
   d=dict(r.data or {})
+  d=_attach_owner_id(db,d)
   if d.get('estado')=='Aprobado': raise HTTPException(400,'Este descuento ya fue aprobado')
   today=datetime.now(timezone.utc).date()
   try: first_date=date.fromisoformat(str(d.get('fecha') or today.isoformat())[:10])
@@ -632,6 +633,7 @@ def apply_next_discount_installment(rid:int,b:Input,request:Request):
   r=db.query(Record).filter_by(module='descuentos',id=rid).first()
   if not r: raise HTTPException(404,'Descuento no encontrado')
   d=dict(r.data or {})
+  d=_attach_owner_id(db,d)
   if d.get('estado')!='Aprobado': raise HTTPException(400,'El descuento debe estar aprobado')
   total_installments=max(1,int(d.get('cuotas') or 1))
   applied_installments=int(d.get('cuotas_aplicadas',0) or 0)
