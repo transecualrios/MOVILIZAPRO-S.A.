@@ -53,9 +53,74 @@ body{margin:0;min-height:100vh;display:grid;place-items:center;padding:28px 18px
 <div class="foot">MOVILIZAPRO S.A. · Plataforma de Gestión Contable</div>
 </main>
 <script>
-const form=document.getElementById('loginForm'),heading=document.getElementById('heading'),desc=document.getElementById('desc'),hint=document.getElementById('hint'),btn=document.getElementById('submitBtn'),pass=document.getElementById('password');let setup=false;
-(async()=>{try{let r=await fetch('/auth/status');let d=await r.json();setup=!d.configured;if(setup){heading.textContent='Crear acceso administrador';desc.textContent='Esta configuración inicial se realiza una sola vez. Cree el usuario y la contraseña que utilizará para ingresar.';pass.minLength=10;pass.autocomplete='new-password';hint.textContent='La contraseña debe tener al menos 10 caracteres. Guarde sus credenciales en un lugar seguro.';btn.textContent='Crear cuenta e ingresar';}}catch(e){document.getElementById('error').textContent='No se pudo verificar el servicio. Recargue la página.'}})();
-form.addEventListener('submit',async e=>{e.preventDefault();let error=document.getElementById('error');error.textContent='';btn.disabled=true;btn.textContent='Verificando...';try{let r=await fetch(setup?'/api/auth/setup':'/api/auth/login',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','Cache-Control':'no-cache'},body:JSON.stringify({username:form.username.value,password:form.password.value})});let d=await r.json();if(!r.ok)throw Error(d.detail||'No se pudo iniciar sesión.');let check=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});if(!check.ok)throw Error('Las credenciales fueron aceptadas, pero el navegador no conservó la sesión. Recargue la página e inténtelo nuevamente.');location.replace('/');}catch(err){error.textContent=err.message;btn.disabled=false;btn.textContent=setup?'Crear cuenta e ingresar':'Ingresar';}});
+const form=document.getElementById('loginForm');
+const heading=document.getElementById('heading');
+const desc=document.getElementById('desc');
+const hint=document.getElementById('hint');
+const btn=document.getElementById('submitBtn');
+const pass=document.getElementById('password');
+const errorBox=document.getElementById('error');
+let setup=false;
+let statusReady=false;
+let statusError='';
+const statusPromise=(async()=>{
+  try{
+    const response=await fetch('/auth/status',{cache:'no-store',credentials:'same-origin'});
+    if(!response.ok) throw new Error('El servicio no respondió correctamente (HTTP '+response.status+').');
+    const status=await response.json();
+    setup=!status.configured;
+    statusReady=true;
+    if(setup){
+      heading.textContent='Crear acceso administrador';
+      desc.textContent='Esta configuración inicial se realiza una sola vez. Cree el usuario y la contraseña que utilizará para ingresar.';
+      pass.minLength=10;
+      pass.autocomplete='new-password';
+      hint.textContent='La contraseña debe tener al menos 10 caracteres. Guarde sus credenciales en un lugar seguro.';
+      btn.textContent='Crear cuenta e ingresar';
+    }
+  }catch(err){
+    statusError=err.message||'No se pudo verificar el servicio.';
+    errorBox.textContent='No se pudo verificar el servicio. '+statusError+' Espere unos segundos y recargue la página.';
+  }
+  btn.disabled=!statusReady;
+})();
+form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  errorBox.textContent='';
+  btn.disabled=true;
+  btn.textContent='Verificando...';
+  try{
+    await statusPromise;
+    if(!statusReady) throw new Error('No se pudo verificar el servicio. Recargue la página e inténtelo nuevamente.');
+    const username=document.getElementById('username').value.trim();
+    const password=document.getElementById('password').value;
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),90000);
+    let response;
+    try{
+      response=await fetch(setup?'/api/auth/setup':'/api/auth/login',{
+        method:'POST',
+        credentials:'same-origin',
+        cache:'no-store',
+        signal:controller.signal,
+        headers:{'Content-Type':'application/json','Cache-Control':'no-cache'},
+        body:JSON.stringify({username,password})
+      });
+    }finally{clearTimeout(timeout);}
+    let result={};
+    try{result=await response.json();}catch(_){}
+    if(!response.ok) throw new Error(result.detail||'No se pudo iniciar sesión. Verifique sus credenciales.');
+    const check=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});
+    if(!check.ok) throw new Error('El usuario y la contraseña fueron aceptados, pero no se pudo conservar la sesión. Recargue la página e inténtelo nuevamente.');
+    location.replace('/');
+  }catch(err){
+    errorBox.textContent=err.name==='AbortError'
+      ?'El servidor está tardando demasiado en responder. Espere un momento y vuelva a intentar.'
+      :(err.message||'No se pudo iniciar sesión. Inténtelo nuevamente.');
+    btn.disabled=false;
+    btn.textContent=setup?'Crear cuenta e ingresar':'Ingresar';
+  }
+});
 </script></body></html>
 </body>
 </html>
