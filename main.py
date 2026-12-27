@@ -235,12 +235,38 @@ def _owner_for_account(db, account):
  except (TypeError,ValueError): owner_id=0
  return db.query(Record).filter_by(module='propietarios',id=owner_id).first() if owner_id else None
 
-def _owner_matches(record, owner):
+def _owner_matches(db, record, owner):
  if not record or not owner: return False
  if record.module=='propietarios': return record.id==owner.id
  data=record.data or {}
- if str(data.get('propietario_id') or '')==str(owner.id): return True
- return not data.get('propietario_id') and str(data.get('propietario') or '').strip()==str((owner.data or {}).get('nombres') or '').strip()
+ if str(data.get('propietario_id') or ''):
+  return str(data.get('propietario_id'))==str(owner.id)
+ # Historical rows without an ID are visible externally only when the name
+ # identifies exactly one owner. Homonyms remain admin-only until reviewed.
+ name=str(data.get('propietario') or '').strip()
+ if not name: return False
+ matches=[r for r in db.query(Record).filter_by(module='propietarios').all()
+          if str((r.data or {}).get('nombres') or '').strip()==name]
+ return len(matches)==1 and matches[0].id==owner.id
+
+def _attach_owner_id(db, data):
+ """Link new/edited operational rows by a unique owner name; never guess homonyms."""
+ raw=data.get('propietario_id')
+ if raw:
+  try: owner=db.query(Record).filter_by(module='propietarios',id=int(raw)).first()
+  except (TypeError,ValueError): owner=None
+  if not owner: raise HTTPException(400,'La ficha de propietario vinculada no existe.')
+  data['propietario_id']=owner.id
+  data['propietario']=str((owner.data or {}).get('nombres') or data.get('propietario') or '')
+  return data
+ name=str(data.get('propietario') or '').strip()
+ if name:
+  matches=[r for r in db.query(Record).filter_by(module='propietarios').all()
+           if str((r.data or {}).get('nombres') or '').strip()==name]
+  if len(matches)>1:
+   raise HTTPException(400,'Hay propietarios con el mismo nombre. Seleccione la ficha exacta para vincular este movimiento.')
+  if len(matches)==1: data['propietario_id']=matches[0].id
+ return data
 
 def _user_access(request, db):
  username=_valid_user(request)
@@ -379,22 +405,8 @@ def recalculate_payments(db, owner):
             'neto':total,'total':total,'pagado':paid,'descuentos_aplicados':discounted,'saldo':balance,
             'estado':'Pagado' if balance<=0 else ('Pago parcial' if paid+discounted>0 else 'Pendiente')})
   liq.data=d
-# Normalize legacy liquidations created by the earlier build (which added commission).
-with Session() as _db:
- _owners=set()
- for _r in _db.query(Record).filter_by(module='liquidaciones').all():
-  _d=dict(_r.data or {})
-  if 'neto' not in _d and 'base' in _d:
-   _base=money(_d.get('base')); _rate=8 if _d.get('periodo')=='Mensual' else 12
-   _commission=money(_base*_rate/100); _net=money(_base-_commission)
-   _d.update({'porcentaje':_rate,'comision':_commission,'neto':_net,'total':_net})
-   _r.data=_d
-  _owners.add((_r.data or {}).get('propietario'))
- for _r in _db.query(Record).filter_by(module='pagos').all(): _owners.add((_r.data or {}).get('propietario'))
- for _r in _db.query(Record).filter_by(module='descuentos').all(): _owners.add((_r.data or {}).get('propietario'))
- for _owner in _owners:
-  if _owner is not None: recalculate_payments(_db,_owner)
- _db.commit()
+# Financial balances are intentionally not recalculated at startup/deploy.
+# Recalculations run only after an explicit payment/liquidation/discount operation.
 
 @app.get('/',response_class=HTMLResponse)
 def home(request:Request):
@@ -414,7 +426,7 @@ def records(module:str,request:Request):
   rows=db.query(Record).filter_by(module=module).order_by(Record.id.desc()).all()
   if access['rol']=='Propietario':
    owner=db.query(Record).filter_by(module='propietarios',id=access['propietario_id']).first()
-   rows=[x for x in rows if _owner_matches(x,owner)]
+   rows=[x for x in rows if _owner_matches(db,x,owner)]
   return [serial(x) for x in rows]
 def validate_liquidation_data(data):
  start=str(data.get('fecha_desde') or data.get('fecha') or '').strip()
@@ -446,7 +458,7 @@ def liquidation_backup(rid:int,request:Request):
   if not record: raise HTTPException(404,'Liquidación no encontrada.')
   if access['rol']=='Propietario':
    owner=db.query(Record).filter_by(module='propietarios',id=access['propietario_id']).first()
-   if not _owner_matches(record,owner): raise HTTPException(404,'Liquidación no encontrada.')
+   if not _owner_matches(db,record,owner): raise HTTPException(404,'Liquidación no encontrada.')
   data=record.data or {}; encoded=data.get('respaldo_base64')
   if not encoded or ',' not in encoded: raise HTTPException(404,'Esta liquidación no tiene respaldo adjunto.')
   try: raw=base64.b64decode(encoded.split(',',1)[1],validate=True)
@@ -478,6 +490,10 @@ def create(module:str,b:Input,request:Request):
    if db.query(AuthUser).filter(func.lower(AuthUser.username)==login_name).first(): raise HTTPException(409,'Ese nombre de usuario ya existe. Elija otro.')
    data['login_username']=login_name
    db.add(AuthUser(username=login_name,password_hash=_password_hash(password)))
+  if module in ('unidades','liquidaciones','pagos','descuentos'):
+   data=_attach_owner_id(db,data)
+  if module in ('unidades','liquidaciones','pagos','descuentos'):
+   data=_attach_owner_id(db,data)
   if module=='liquidaciones':
    data=validate_liquidation_data(data)
    base=money(data.get('base')); rate=8 if data.get('periodo')=='Mensual' else 12
@@ -552,6 +568,20 @@ def delete(module:str,rid:int,request:Request):
   _require_module_access(request,db,module,True)
   r=db.query(Record).filter_by(module=module,id=rid).first()
   if not r: raise HTTPException(404,'Registro no encontrado')
+  if module=='propietarios':
+   linked_id=str(r.id)
+   linked_name=str((r.data or {}).get('nombres') or '').strip()
+   linked_modules=('unidades','liquidaciones','pagos','descuentos')
+   linked=[]
+   for mod in linked_modules:
+    for item in db.query(Record).filter_by(module=mod).all():
+     d=item.data or {}
+     if str(d.get('propietario_id') or '')==linked_id or (not d.get('propietario_id') and str(d.get('propietario') or '').strip()==linked_name):
+      linked.append(mod); break
+   linked_accounts=[u for u in db.query(Record).filter_by(module='usuarios').all()
+                    if str((u.data or {}).get('propietario_id') or '')==linked_id]
+   if linked or linked_accounts:
+    raise HTTPException(409,'No se puede eliminar este propietario porque tiene movimientos o una cuenta vinculada. Conserve la ficha para proteger el historial.')
   owner=(r.data or {}).get('propietario')
   detail=json.dumps(r.data,ensure_ascii=False); db.delete(r); db.flush()
   if module in ('pagos','liquidaciones','descuentos'): recalculate_payments(db,owner)
