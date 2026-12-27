@@ -246,7 +246,7 @@ def _require_module_access(request, db, module, write=False):
  if module=='usuarios':
   if access['rol']!='Administrador': raise HTTPException(403,'Solo un administrador puede administrar usuarios.')
   return access
- if access['rol']!='Administrador' and module not in access['permisos']:
+ if access['rol']!='Administrador' and module not in access['permisos'] and not (not write and 'ficha' in access['permisos'] and module in ('unidades','liquidaciones','pagos','descuentos')):
   raise HTTPException(403,'No tiene permiso para ingresar a este módulo.')
  if write and access['rol']=='Consulta':
   raise HTTPException(403,'Su rol Consulta permite ver información, pero no modificarla.')
@@ -580,9 +580,10 @@ def audit_list(request:Request):
   _require_module_access(request,db,'auditoria',False)
   return [{'id':a.id,'actor':a.actor,'action':a.action,'module':a.module,'record_id':a.record_id,'detail':a.detail,'created_at':stamp(a.created_at)} for a in db.query(Audit).order_by(Audit.id.desc()).limit(1000).all()]
 @app.post('/api/reset')
-def reset(b:Input):
+def reset(b:Input,request:Request):
  if b.data.get('confirmacion')!='RESTABLECER TODO': raise HTTPException(400,'Confirmación incorrecta')
  with Session() as db:
+  _require_admin(request,db)
   # Keep only the primary administrator account, if present.
   users=db.query(Record).filter_by(module='usuarios').all()
   for u in users:
