@@ -489,8 +489,9 @@ def delete(module:str,rid:int,request:Request):
   audit(db,actor,'ELIMINACIÓN',module,rid,detail); db.commit(); return {'ok':True}
 
 @app.post('/api/discounts/{rid}/approve')
-def approve_discount(rid:int,b:Input):
+def approve_discount(rid:int,b:Input,request:Request):
  with Session() as db:
+  _require_module_access(request,db,'descuentos',True)
   r=db.query(Record).filter_by(module='descuentos',id=rid).first()
   if not r: raise HTTPException(404,'Descuento no encontrado')
   d=dict(r.data or {})
@@ -513,8 +514,9 @@ def approve_discount(rid:int,b:Input):
   db.commit(); db.refresh(r); return serial(r)
 
 @app.post('/api/discounts/{rid}/apply-next')
-def apply_next_discount_installment(rid:int,b:Input):
+def apply_next_discount_installment(rid:int,b:Input,request:Request):
  with Session() as db:
+  _require_module_access(request,db,'descuentos',True)
   r=db.query(Record).filter_by(module='descuentos',id=rid).first()
   if not r: raise HTTPException(404,'Descuento no encontrado')
   d=dict(r.data or {})
@@ -539,8 +541,9 @@ def apply_next_discount_installment(rid:int,b:Input):
   db.commit(); db.refresh(r); return serial(r)
 
 @app.post('/api/discounts/{rid}/reject')
-def reject_discount(rid:int,b:Input):
+def reject_discount(rid:int,b:Input,request:Request):
  with Session() as db:
+  _require_module_access(request,db,'descuentos',True)
   r=db.query(Record).filter_by(module='descuentos',id=rid).first()
   if not r: raise HTTPException(404,'Descuento no encontrado')
   d=dict(r.data or {})
@@ -550,8 +553,9 @@ def reject_discount(rid:int,b:Input):
   db.commit(); db.refresh(r); return serial(r)
 
 @app.get('/api/summary')
-def summary():
+def summary(request:Request):
  with Session() as db:
+  _user_access(request,db)
   counts={m:db.query(Record).filter_by(module=m).count() for m in MODULES}
   return {'counts':counts,'total_propietarios':counts['propietarios'],'total_unidades':counts['unidades']}
 @app.post('/api/audit/reset')
@@ -569,8 +573,9 @@ def reset_audit(b:Input,request:Request):
  return {'ok':True,'message':'Historial limpiado. Se conservó un nuevo registro de trazabilidad; los demás datos no fueron modificados.'}
 
 @app.get('/api/audit')
-def audit_list():
+def audit_list(request:Request):
  with Session() as db:
+  _require_module_access(request,db,'auditoria',False)
   return [{'id':a.id,'actor':a.actor,'action':a.action,'module':a.module,'record_id':a.record_id,'detail':a.detail,'created_at':stamp(a.created_at)} for a in db.query(Audit).order_by(Audit.id.desc()).limit(1000).all()]
 @app.post('/api/reset')
 def reset(b:Input):
