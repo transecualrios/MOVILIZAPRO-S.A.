@@ -47,7 +47,24 @@ let box=document.getElementById('discountReminder'),items=document.getElementByI
 function dismissDiscountReminder(id,dueDate){let key='movilizapro_discount_notice_'+id+'_'+String(dueDate).slice(0,10);localStorage.setItem(key,new Date().toISOString().slice(0,10));checkDiscountReminders();}
 async function resetAll(){let c=prompt('Esta acción borra todos los datos operativos. Escriba RESTABLECER TODO para continuar:');if(c!=='RESTABLECER TODO'){alert('Restablecimiento cancelado.');return}try{let r=await api('/api/reset',{method:'POST',body:JSON.stringify({data:{confirmacion:c},actor:'Administrador'})});alert(r.message);load('usuarios')}catch(e){alert(e.message)}}
 function exportExcel(){window.location.href='/api/export'}
-async function logout(){if(!confirm('¿Desea cerrar su sesión?'))return;const btn=document.querySelector('.top button');if(btn)btn.disabled=true;if(reminderTimer){clearInterval(reminderTimer);reminderTimer=null;}try{await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',cache:'no-store'});}finally{location.replace('/');}}
+let logoutInProgress=false;
+async function logout(){
+ if(logoutInProgress)return;
+ if(!confirm('¿Desea cerrar su sesión?'))return;
+ logoutInProgress=true;
+ const btn=document.querySelector('.top button');
+ if(btn){btn.disabled=true;btn.textContent='Cerrando sesión...';}
+ if(reminderTimer){clearInterval(reminderTimer);reminderTimer=null;}
+ try{
+  const response=await fetch('/api/auth/logout',{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Cache-Control':'no-cache'}});
+  if(!response.ok)throw new Error('El servidor no confirmó el cierre de sesión.');
+  location.replace('/?salida=1');
+ }catch(err){
+  logoutInProgress=false;
+  if(btn){btn.disabled=false;btn.textContent='Cerrar sesión';}
+  alert((err.message||'No se pudo cerrar la sesión.')+' Verifique su conexión e inténtelo nuevamente.');
+ }
+}
 async function startPanel(){try{const r=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});if(!r.ok){location.replace('/');return;}const u=await r.json();currentUserInfo={username:u.username,rol:u.rol||'',permisos:u.permisos||[]};document.getElementById('currentUser').textContent=u.username;nav();await load('resumen');await checkDiscountReminders();reminderTimer=setInterval(checkDiscountReminders,300000);}catch(e){if(e.message&&e.message.includes('Sesión'))location.replace('/');else document.getElementById('view').innerHTML=`<div class="notice">No se pudo conectar con la aplicación: ${esc(e.message||'Error de comunicación')}</div>`;}}
 startPanel();
 </script></body></html>
