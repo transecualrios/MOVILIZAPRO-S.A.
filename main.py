@@ -241,6 +241,21 @@ def _user_access(request, db):
   allowed=[]
  return {'username':username,'rol':role,'permisos':allowed}
 
+def _validate_user_permissions(data):
+ role=str(data.get('rol') or 'Consulta')
+ if role not in ('Administrador','Operario','Consulta'):
+  raise HTTPException(400,'Seleccione un rol válido: Administrador, Operario o Consulta.')
+ allowed={'resumen','propietarios','unidades','liquidaciones','pagos','descuentos','ficha','auditoria'}
+ raw=data.get('permisos',[])
+ if role=='Administrador':
+  data['permisos']=['resumen','propietarios','unidades','liquidaciones','pagos','descuentos','ficha','usuarios','auditoria']
+ else:
+  if not isinstance(raw,list): raw=[]
+  selected=list(dict.fromkeys(str(x) for x in raw if str(x) in allowed))
+  if not selected: raise HTTPException(400,'Seleccione al menos un módulo para este usuario.')
+  data['permisos']=selected
+ return data
+
 def _require_module_access(request, db, module, write=False):
  access=_user_access(request,db)
  if module=='usuarios':
@@ -411,6 +426,7 @@ def create(module:str,b:Input,request:Request):
   data=dict(b.data or {})
   if module=='usuarios':
    actor=_require_admin(request,db)
+   data=_validate_user_permissions(data)
    login_name=str(data.pop('login_username','') or '').strip().lower()
    password=str(data.pop('password','') or '')
    if len(login_name)<3 or len(login_name)>80: raise HTTPException(400,'El usuario de acceso debe tener entre 3 y 80 caracteres.')
@@ -442,6 +458,7 @@ def update(module:str,rid:int,b:Input,request:Request):
   old=dict(r.data or {}); data=dict(b.data or {})
   if module=='usuarios':
    actor=_require_admin(request,db)
+   data=_validate_user_permissions(data)
    login_name=str(data.pop('login_username',old.get('login_username','')) or '').strip().lower()
    password=str(data.pop('password','') or '')
    old_login=str(old.get('login_username','')).lower()
