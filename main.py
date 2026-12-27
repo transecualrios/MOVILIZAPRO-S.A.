@@ -152,8 +152,9 @@ def recover_admin(b:RecoveryInput):
   audit(db,username,'RECUPERACIÓN DE ACCESO','seguridad',primary.id,'Se restableció el acceso del administrador principal mediante clave temporal de un solo uso.')
   db.commit()
  response=JSONResponse({'ok':True,'message':'Acceso restablecido. Ya puede ingresar con las nuevas credenciales.'})
- response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='strict',max_age=SESSION_SECONDS,path='/')
+ response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='lax',max_age=SESSION_SECONDS,path='/')
  return response
+
 
 def _password_hash(password, salt=None):
  salt=salt or secrets.token_hex(16)
@@ -187,8 +188,8 @@ def auth_setup(b:LoginInput):
    pd=dict(primary.data or {}); pd['login_username']=username; primary.data=pd
   audit(db,username,'CONFIGURACIÓN DE ACCESO','seguridad',None,'Se creó la cuenta administradora inicial.')
   db.commit()
- response=JSONResponse({'ok':True,'username':username})
- response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='strict',max_age=SESSION_SECONDS,path='/')
+ response=JSONResponse({'ok':True,'username':username}, headers={'Cache-Control':'no-store'})
+ response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='lax',max_age=SESSION_SECONDS,path='/')
  return response
 
 @app.post('/api/auth/login')
@@ -197,8 +198,8 @@ def auth_login(b:LoginInput):
   user=db.query(AuthUser).filter(func.lower(AuthUser.username)==b.username.strip().lower()).first()
   if not user or not _password_ok(b.password,user.password_hash): raise HTTPException(401,'Usuario o contraseña incorrectos.')
   username=user.username
- response=JSONResponse({'ok':True,'username':username})
- response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='strict',max_age=SESSION_SECONDS,path='/')
+ response=JSONResponse({'ok':True,'username':username}, headers={'Cache-Control':'no-store'})
+ response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='lax',max_age=SESSION_SECONDS,path='/')
  return response
 
 @app.post('/api/auth/logout')
