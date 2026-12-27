@@ -228,7 +228,7 @@ def _require_admin(request, db):
 
 def _owner_access_enabled(db):
  row=db.query(AppSetting).filter_by(key='external_owner_access').first()
- return (row.value if row else '1') == '1'
+ return (row.value if row else '0') == '1'
 
 def _owner_for_account(db, account):
  try: owner_id=int(account.get('propietario_id') or 0)
