@@ -289,7 +289,7 @@ def recalculate_payments(db, owner):
  for discount in discounts:
   d=dict(discount.data or {}); d['aplicaciones_descuento']=[]
   installment=money(d.get('valor_cuota') or d.get('valor_total'))
-  installments=max(1,int(d.get('cuotas_aplicadas',1) or 1))
+  installments=max(0,int(d.get('cuotas_aplicadas',0) or 0))
   amount=money(min(money(d.get('valor_total')),installment*installments))
   wanted=set(split_plates(d.get('placa')))
   for liq in candidates_for(wanted):
@@ -430,10 +430,12 @@ def approve_discount(rid:int,b:Input):
   frequency=d.get('frecuencia','Mensual')
   next_date=first_date+timedelta(days=7 if frequency=='Semanal' else 30)
   installments=max(1,int(d.get('cuotas') or 1))
+  first_due=first_date<=today
+  applied_count=1 if first_due else 0
   d.update({'estado':'Aprobado','aprobado':True,'aprobado_por':b.actor or 'Administrador',
-            'fecha_aprobacion':datetime.now(timezone.utc).isoformat(),'cuotas_aplicadas':1,
-            'cuota_actual':'1/'+str(installments),
-            'proxima_fecha':next_date.isoformat() if installments>1 else None})
+            'fecha_aprobacion':datetime.now(timezone.utc).isoformat(),'cuotas_aplicadas':applied_count,
+            'cuota_actual':str(applied_count)+'/'+str(installments),
+            'proxima_fecha':(next_date if first_due else first_date).isoformat() if applied_count<installments else None})
   r.data=d
   recalculate_payments(db,d.get('propietario'))
   audit(db,b.actor,'APROBACIÓN','descuentos',rid,json.dumps(d,ensure_ascii=False))
@@ -447,7 +449,7 @@ def apply_next_discount_installment(rid:int,b:Input):
   d=dict(r.data or {})
   if d.get('estado')!='Aprobado': raise HTTPException(400,'El descuento debe estar aprobado')
   total_installments=max(1,int(d.get('cuotas') or 1))
-  applied_installments=int(d.get('cuotas_aplicadas') or 1)
+  applied_installments=int(d.get('cuotas_aplicadas',0) or 0)
   if applied_installments>=total_installments: raise HTTPException(400,'Todas las cuotas ya fueron aplicadas')
   due_date=d.get('proxima_fecha')
   today=datetime.now(timezone.utc).date()
