@@ -204,8 +204,10 @@ def auth_login(b:LoginInput):
 
 @app.post('/api/auth/logout')
 def auth_logout():
- response=JSONResponse({'ok':True})
- response.delete_cookie(SESSION_COOKIE,path='/',secure=True,httponly=True,samesite='lax')
+ # Expirar explícitamente la cookie en la misma ruta y con los mismos atributos
+ # usados al crearla para evitar que el navegador conserve una sesión anterior.
+ response=JSONResponse({'ok':True},headers={'Cache-Control':'no-store, no-cache, must-revalidate','Pragma':'no-cache','Expires':'0'})
+ response.set_cookie(SESSION_COOKIE,'',max_age=0,expires=0,path='/',secure=True,httponly=True,samesite='lax')
  return response
 
 @app.get('/api/auth/me')
@@ -261,7 +263,7 @@ def _require_module_access(request, db, module, write=False):
  if module=='usuarios':
   if access['rol']!='Administrador': raise HTTPException(403,'Solo un administrador puede administrar usuarios.')
   return access
- if access['rol']!='Administrador' and module not in access['permisos'] and not (not write and 'ficha' in access['permisos'] and module in ('unidades','liquidaciones','pagos','descuentos')):
+ if access['rol']!='Administrador' and module not in access['permisos'] and not (not write and 'ficha' in access['permisos'] and module in ('propietarios','unidades','liquidaciones','pagos','descuentos')):
   raise HTTPException(403,'No tiene permiso para ingresar a este módulo.')
  if write and access['rol']=='Consulta':
   raise HTTPException(403,'Su rol Consulta permite ver información, pero no modificarla.')
@@ -371,11 +373,12 @@ with Session() as _db:
 
 @app.get('/',response_class=HTMLResponse)
 def home(request:Request):
+ headers={'Cache-Control':'no-store, no-cache, must-revalidate','Pragma':'no-cache','Expires':'0'}
  if not _valid_user(request):
-  return FileResponse('static/login.html')
+  return FileResponse('static/login.html',headers=headers)
  path='static/index.html'
  if not os.path.exists(path): path='static/MOVILIZAPRO_index_corregido.html'
- return FileResponse(path)
+ return FileResponse(path,headers=headers)
 @app.get('/api/records/{module}')
 def records(module:str,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
