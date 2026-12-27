@@ -212,7 +212,9 @@ def auth_logout():
 def auth_me(request:Request):
  username=_valid_user(request)
  if not username: raise HTTPException(401,'Sesión no iniciada.')
- with Session() as db:\n  access=_user_access(request,db)\n return access
+ with Session() as db:
+  access=_user_access(request,db)
+ return access
 
 def _require_admin(request, db):
  username=_valid_user(request)
