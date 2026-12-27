@@ -405,8 +405,9 @@ def validate_liquidation_data(data):
  return data
 
 @app.get('/api/liquidations/{rid}/backup')
-def liquidation_backup(rid:int):
+def liquidation_backup(rid:int,request:Request):
  with Session() as db:
+  _require_module_access(request,db,'liquidaciones',False)
   record=db.query(Record).filter_by(module='liquidaciones',id=rid).first()
   if not record: raise HTTPException(404,'Liquidación no encontrada.')
   data=record.data or {}; encoded=data.get('respaldo_base64')
