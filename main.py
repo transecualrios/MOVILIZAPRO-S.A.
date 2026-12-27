@@ -212,7 +212,7 @@ def auth_logout():
 def auth_me(request:Request):
  username=_valid_user(request)
  if not username: raise HTTPException(401,'Sesión no iniciada.')
- return {'username':username}
+ with Session() as db:\n  access=_user_access(request,db)\n return access
 
 def _require_admin(request, db):
  username=_valid_user(request)
@@ -221,6 +221,34 @@ def _require_admin(request, db):
  is_admin=any((r.data or {}).get('login_username','').lower()==username.lower() and (r.data or {}).get('rol')=='Administrador' for r in account)
  if not is_admin: raise HTTPException(403,'Solo un administrador puede administrar cuentas y contraseñas.')
  return username
+
+def _user_access(request, db):
+ username=_valid_user(request)
+ if not username: raise HTTPException(401,'Sesión no iniciada.')
+ records=db.query(Record).filter_by(module='usuarios').all()
+ account=next((r.data or {} for r in records if str((r.data or {}).get('login_username') or '').lower()==username.lower()),{})
+ role=str(account.get('rol') or 'Consulta')
+ raw=account.get('permisos',[])
+ if role=='Administrador' or (isinstance(raw,str) and 'todos' in raw.lower()):
+  allowed=list(dict.fromkeys(['resumen','propietarios','unidades','liquidaciones','pagos','descuentos','ficha','usuarios','auditoria']))
+ elif isinstance(raw,list):
+  allowed=[str(x) for x in raw]
+ elif isinstance(raw,str):
+  allowed=[x.strip() for x in raw.split(',') if x.strip()]
+ else:
+  allowed=[]
+ return {'username':username,'rol':role,'permisos':allowed}
+
+def _require_module_access(request, db, module, write=False):
+ access=_user_access(request,db)
+ if module=='usuarios':
+  if access['rol']!='Administrador': raise HTTPException(403,'Solo un administrador puede administrar usuarios.')
+  return access
+ if access['rol']!='Administrador' and module not in access['permisos']:
+  raise HTTPException(403,'No tiene permiso para ingresar a este módulo.')
+ if write and access['rol']=='Consulta':
+  raise HTTPException(403,'Su rol Consulta permite ver información, pero no modificarla.')
+ return access
 
 class PasswordResetInput(BaseModel): password:str
 
@@ -332,9 +360,11 @@ def home(request:Request):
  if not os.path.exists(path): path='static/MOVILIZAPRO_index_corregido.html'
  return FileResponse(path)
 @app.get('/api/records/{module}')
-def records(module:str):
+def records(module:str,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
- with Session() as db: return [serial(r) for r in db.query(Record).filter_by(module=module).order_by(Record.id.desc()).all()]
+ with Session() as db:
+  _require_module_access(request,db,module,False)
+  return [serial(r) for r in db.query(Record).filter_by(module=module).order_by(Record.id.desc()).all()]
 def validate_liquidation_data(data):
  start=str(data.get('fecha_desde') or data.get('fecha') or '').strip()
  end=str(data.get('fecha_hasta') or data.get('fecha') or '').strip()
@@ -375,6 +405,7 @@ def liquidation_backup(rid:int):
 def create(module:str,b:Input,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db:
+  if module!='usuarios': _require_module_access(request,db,module,True)
   data=dict(b.data or {})
   if module=='usuarios':
    actor=_require_admin(request,db)
@@ -403,6 +434,7 @@ def create(module:str,b:Input,request:Request):
 def update(module:str,rid:int,b:Input,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db:
+  if module!='usuarios': _require_module_access(request,db,module,True)
   r=db.query(Record).filter_by(module=module,id=rid).first()
   if not r: raise HTTPException(404,'Registro no encontrado')
   old=dict(r.data or {}); data=dict(b.data or {})
@@ -448,6 +480,7 @@ def delete(module:str,rid:int,request:Request):
  if module not in MODULES or module=='usuarios': raise HTTPException(403,'No se permite eliminar este registro')
  actor=request.query_params.get('actor','Administrador')
  with Session() as db:
+  _require_module_access(request,db,module,True)
   r=db.query(Record).filter_by(module=module,id=rid).first()
   if not r: raise HTTPException(404,'Registro no encontrado')
   owner=(r.data or {}).get('propietario')
