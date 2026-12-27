@@ -335,6 +335,28 @@ def home(request:Request):
 def records(module:str):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db: return [serial(r) for r in db.query(Record).filter_by(module=module).order_by(Record.id.desc()).all()]
+def validate_liquidation_data(data):
+ start=str(data.get('fecha_desde') or data.get('fecha') or '').strip()
+ end=str(data.get('fecha_hasta') or data.get('fecha') or '').strip()
+ if not start or not end:
+  raise HTTPException(400,'Ingrese la fecha desde y la fecha hasta de la liquidación.')
+ try:
+  start_date=date.fromisoformat(start[:10]); end_date=date.fromisoformat(end[:10])
+ except ValueError:
+  raise HTTPException(400,'Las fechas de liquidación no tienen un formato válido.')
+ if start_date>end_date:
+  raise HTTPException(400,'La fecha desde no puede ser posterior a la fecha hasta.')
+ data['fecha_desde']=start_date.isoformat(); data['fecha_hasta']=end_date.isoformat(); data['fecha']=start_date.isoformat()
+ encoded=data.get('respaldo_base64')
+ if encoded:
+  name=os.path.basename(str(data.get('respaldo_nombre') or '')).lower()
+  allowed=('.xlsx','.xls','.csv','.jpg','.jpeg','.png','.webp','.gif')
+  if not name.endswith(allowed):
+   raise HTTPException(400,'El respaldo debe ser un Excel, CSV o una fotografía.')
+  if not isinstance(encoded,str) or not encoded.startswith('data:') or len(encoded)>12*1024*1024:
+   raise HTTPException(400,'El respaldo no es válido o supera el límite de 8 MB.')
+ return data
+
 @app.post('/api/records/{module}')
 def create(module:str,b:Input,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
@@ -350,6 +372,7 @@ def create(module:str,b:Input,request:Request):
    data['login_username']=login_name
    db.add(AuthUser(username=login_name,password_hash=_password_hash(password)))
   if module=='liquidaciones':
+   data=validate_liquidation_data(data)
    base=money(data.get('base')); rate=8 if data.get('periodo')=='Mensual' else 12
    commission=money(base*rate/100); net=money(base-commission)
    data.update({'porcentaje':rate,'comision':commission,'neto':net,'total':net,'pagado':0,'saldo':net,'estado':'Pendiente'})
@@ -390,6 +413,7 @@ def update(module:str,rid:int,b:Input,request:Request):
      auth.password_hash=_password_hash(password)
    data['login_username']=login_name
   if module=='liquidaciones':
+   data=validate_liquidation_data(data)
    base=money(data.get('base')); rate=8 if data.get('periodo')=='Mensual' else 12
    commission=money(base*rate/100); net=money(base-commission)
    data.update({'porcentaje':rate,'comision':commission,'neto':net,'total':net})
