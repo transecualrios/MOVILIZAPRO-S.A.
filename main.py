@@ -355,14 +355,27 @@ def liquidation_net(d):
   return money(base-base*rate/100)
  return money(d.get('total'))
 
-def recalculate_payments(db, owner):
- """Rebuild payment and approved-discount allocations in order, avoiding double application."""
+def recalculate_payments(db, owner, owner_id=None):
+ """Rebuild allocations for one owner identity; legacy name-only rows are included only for unique names."""
+ owner_name=str(owner or '').strip()
+ matching_owners=[r for r in db.query(Record).filter_by(module='propietarios').all()
+                  if str((r.data or {}).get('nombres') or '').strip()==owner_name] if owner_name else []
+ if owner_id is None and len(matching_owners)==1: owner_id=matching_owners[0].id
+ legacy_name_is_unique=len(matching_owners)==1
+ def belongs(record):
+  data=record.data or {}
+  if owner_id is not None:
+   if str(data.get('propietario_id') or '')==str(owner_id): return True
+   return bool(not data.get('propietario_id') and legacy_name_is_unique and
+               str(data.get('propietario') or '').strip()==owner_name)
+  return bool(owner_name and not data.get('propietario_id') and
+              str(data.get('propietario') or '').strip()==owner_name and legacy_name_is_unique)
  liquidations=db.query(Record).filter_by(module='liquidaciones').order_by(Record.id.asc()).all()
- liquidations=[r for r in liquidations if str((r.data or {}).get('propietario','')).strip()==str(owner or '').strip()]
+ liquidations=[r for r in liquidations if belongs(r)]
  payments=db.query(Record).filter_by(module='pagos').order_by(Record.id.asc()).all()
- payments=[r for r in payments if str((r.data or {}).get('propietario','')).strip()==str(owner or '').strip()]
+ payments=[r for r in payments if belongs(r)]
  discounts=db.query(Record).filter_by(module='descuentos').order_by(Record.id.asc()).all()
- discounts=[r for r in discounts if str((r.data or {}).get('propietario','')).strip()==str(owner or '').strip() and (r.data or {}).get('estado')=='Aprobado']
+ discounts=[r for r in discounts if belongs(r) and (r.data or {}).get('estado')=='Aprobado']
  paid_by_id={r.id:0.0 for r in liquidations}
  discount_by_id={r.id:0.0 for r in liquidations}
  def candidates_for(wanted):
@@ -504,8 +517,8 @@ def create(module:str,b:Input,request:Request):
   if module=='pagos':
    data['estado']='Confirmado'; data['motivo']=''; data['aplicaciones']=[]
   r=Record(module=module,data=data); db.add(r); db.flush()
-  if module=='pagos': recalculate_payments(db,data.get('propietario'))
-  elif module=='liquidaciones': recalculate_payments(db,data.get('propietario'))
+  if module=='pagos': recalculate_payments(db,data.get('propietario'),data.get('propietario_id'))
+  elif module=='liquidaciones': recalculate_payments(db,data.get('propietario'),data.get('propietario_id'))
   audit(db,b.actor,'INGRESO',module,r.id,json.dumps(data,ensure_ascii=False)); db.commit(); db.refresh(r); return serial(r)
 
 @app.put('/api/records/{module}/{rid}')
@@ -555,8 +568,8 @@ def update(module:str,rid:int,b:Input,request:Request):
    data['estado']='Pendiente de aprobación'; data['aprobado']=False; data['aplicado']=0
   r.data=data
   if module in ('pagos','liquidaciones','descuentos'):
-   recalculate_payments(db,old.get('propietario'))
-   if data.get('propietario')!=old.get('propietario'): recalculate_payments(db,data.get('propietario'))
+   recalculate_payments(db,old.get('propietario'),old.get('propietario_id'))
+   if data.get('propietario')!=old.get('propietario'): recalculate_payments(db,data.get('propietario'),data.get('propietario_id'))
   audit(db,b.actor,'MODIFICACIÓN',module,rid,'Anterior: '+json.dumps(old,ensure_ascii=False)+' | Nuevo: '+json.dumps(data,ensure_ascii=False))
   db.commit(); db.refresh(r); return serial(r)
 
@@ -584,7 +597,7 @@ def delete(module:str,rid:int,request:Request):
     raise HTTPException(409,'No se puede eliminar este propietario porque tiene movimientos o una cuenta vinculada. Conserve la ficha para proteger el historial.')
   owner=(r.data or {}).get('propietario')
   detail=json.dumps(r.data,ensure_ascii=False); db.delete(r); db.flush()
-  if module in ('pagos','liquidaciones','descuentos'): recalculate_payments(db,owner)
+  if module in ('pagos','liquidaciones','descuentos'): recalculate_payments(db,owner,(r.data or {}).get('propietario_id'))
   audit(db,actor,'ELIMINACIÓN',module,rid,detail); db.commit(); return {'ok':True}
 
 @app.post('/api/discounts/{rid}/approve')
@@ -608,7 +621,7 @@ def approve_discount(rid:int,b:Input,request:Request):
             'cuota_actual':str(applied_count)+'/'+str(installments),
             'proxima_fecha':(next_date if first_due else first_date).isoformat() if applied_count<installments else None})
   r.data=d
-  recalculate_payments(db,d.get('propietario'))
+  recalculate_payments(db,d.get('propietario'),d.get('propietario_id'))
   audit(db,b.actor,'APROBACIÓN','descuentos',rid,json.dumps(d,ensure_ascii=False))
   db.commit(); db.refresh(r); return serial(r)
 
@@ -635,7 +648,7 @@ def apply_next_discount_installment(rid:int,b:Input,request:Request):
   d['cuota_actual']=str(applied_installments)+'/'+str(total_installments)
   d['proxima_fecha']=next_date.isoformat() if applied_installments<total_installments else None
   r.data=d
-  recalculate_payments(db,d.get('propietario'))
+  recalculate_payments(db,d.get('propietario'),d.get('propietario_id'))
   audit(db,b.actor,'APLICACIÓN DE CUOTA','descuentos',rid,json.dumps(d,ensure_ascii=False))
   db.commit(); db.refresh(r); return serial(r)
 
