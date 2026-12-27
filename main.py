@@ -107,6 +107,54 @@ async def require_login(request:Request, call_next):
 
 class LoginInput(BaseModel): username:str; password:str
 
+class RecoveryInput(BaseModel): recovery_key:str; username:str; password:str
+
+@app.get('/recuperar-acceso',response_class=HTMLResponse)
+def recovery_page():
+ return FileResponse('static/recovery.html')
+
+@app.post('/api/auth/recover')
+def recover_admin(b:RecoveryInput):
+ # Recovery is enabled only while the owner has explicitly configured a temporary
+ # secret in Render's environment variables. The secret is single-use.
+ expected=os.getenv('MOVILIZAPRO_RECOVERY_KEY','')
+ if len(expected)<24 or not hmac.compare_digest(b.recovery_key,expected):
+  raise HTTPException(403,'Clave temporal incorrecta o recuperación no habilitada.')
+ username=b.username.strip().lower()
+ if len(username)<3 or len(username)>80:
+  raise HTTPException(400,'El usuario debe tener entre 3 y 80 caracteres.')
+ if len(b.password)<10:
+  raise HTTPException(400,'La contraseña debe tener al menos 10 caracteres.')
+ used_key='recovery_used_'+hashlib.sha256(expected.encode('utf-8')).hexdigest()
+ with Session() as db:
+  if db.query(AppSetting).filter_by(key=used_key).first():
+   raise HTTPException(403,'Esta clave temporal ya fue utilizada. Elimine la variable temporal de Render.')
+  users=db.query(AuthUser).order_by(AuthUser.id.asc()).all()
+  primary_rows=db.query(Record).filter_by(module='usuarios').order_by(Record.id.asc()).all()
+  primary=next((r for r in primary_rows if (r.data or {}).get('principal')),None)
+  if not primary:
+   primary=Record(module='usuarios',data={'usuario':'Administrador principal','rol':'Administrador','permisos':'Todos los módulos','principal':True})
+   db.add(primary); db.flush()
+  if users:
+   auth=users[0]
+   duplicate=db.query(AuthUser).filter(func.lower(AuthUser.username)==username,AuthUser.id!=auth.id).first()
+   if duplicate:
+    raise HTTPException(409,'Ese usuario ya pertenece a otra cuenta. Elija otro nombre.')
+   auth.username=username
+   auth.password_hash=_password_hash(b.password)
+  else:
+   auth=AuthUser(username=username,password_hash=_password_hash(b.password))
+   db.add(auth)
+  pdata=dict(primary.data or {})
+  pdata.update({'login_username':username,'rol':'Administrador','principal':True})
+  primary.data=pdata
+  db.add(AppSetting(key=used_key,value=datetime.now(timezone.utc).isoformat()))
+  audit(db,username,'RECUPERACIÓN DE ACCESO','seguridad',primary.id,'Se restableció el acceso del administrador principal mediante clave temporal de un solo uso.')
+  db.commit()
+ response=JSONResponse({'ok':True,'message':'Acceso restablecido. Ya puede ingresar con las nuevas credenciales.'})
+ response.set_cookie(SESSION_COOKIE,_make_token(username),httponly=True,secure=True,samesite='strict',max_age=SESSION_SECONDS,path='/')
+ return response
+
 def _password_hash(password, salt=None):
  salt=salt or secrets.token_hex(16)
  digest=hashlib.pbkdf2_hmac('sha256',password.encode('utf-8'),bytes.fromhex(salt),310000).hex()
