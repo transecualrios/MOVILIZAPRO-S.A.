@@ -226,12 +226,33 @@ def _require_admin(request, db):
  if not is_admin: raise HTTPException(403,'Solo un administrador puede administrar cuentas y contraseñas.')
  return username
 
+def _owner_access_enabled(db):
+ row=db.query(AppSetting).filter_by(key='external_owner_access').first()
+ return (row.value if row else '1') == '1'
+
+def _owner_for_account(db, account):
+ try: owner_id=int(account.get('propietario_id') or 0)
+ except (TypeError,ValueError): owner_id=0
+ return db.query(Record).filter_by(module='propietarios',id=owner_id).first() if owner_id else None
+
+def _owner_matches(record, owner):
+ if not record or not owner: return False
+ if record.module=='propietarios': return record.id==owner.id
+ data=record.data or {}
+ if str(data.get('propietario_id') or '')==str(owner.id): return True
+ return not data.get('propietario_id') and str(data.get('propietario') or '').strip()==str((owner.data or {}).get('nombres') or '').strip()
+
 def _user_access(request, db):
  username=_valid_user(request)
  if not username: raise HTTPException(401,'Sesión no iniciada.')
  records=db.query(Record).filter_by(module='usuarios').all()
  account=next((r.data or {} for r in records if str((r.data or {}).get('login_username') or '').lower()==username.lower()),{})
  role=str(account.get('rol') or 'Consulta')
+ if role=='Propietario':
+  if not _owner_access_enabled(db): raise HTTPException(403,'El acceso externo de propietarios está desactivado por el administrador.')
+  owner=_owner_for_account(db,account)
+  if not owner: raise HTTPException(403,'Esta cuenta no tiene una ficha de propietario vinculada. Contacte al administrador.')
+  return {'username':username,'rol':'Propietario','permisos':['ficha'],'propietario_id':owner.id,'propietario_nombre':str((owner.data or {}).get('nombres') or '')}
  raw=account.get('permisos',[])
  if role=='Administrador' or (isinstance(raw,str) and 'todos' in raw.lower()):
   allowed=list(dict.fromkeys(['resumen','propietarios','unidades','liquidaciones','pagos','descuentos','ficha','usuarios','auditoria']))
@@ -245,8 +266,12 @@ def _user_access(request, db):
 
 def _validate_user_permissions(data):
  role=str(data.get('rol') or 'Consulta')
- if role not in ('Administrador','Operario','Consulta'):
-  raise HTTPException(400,'Seleccione un rol válido: Administrador, Operario o Consulta.')
+ if role not in ('Administrador','Operario','Consulta','Propietario'):
+  raise HTTPException(400,'Seleccione un rol válido: Administrador, Operario, Consulta o Propietario.')
+ if role=='Propietario':
+  if not data.get('propietario_id'): raise HTTPException(400,'Seleccione la ficha del propietario vinculada a esta cuenta.')
+  data['permisos']=['ficha']
+  return data
  allowed={'resumen','propietarios','unidades','liquidaciones','pagos','descuentos','ficha','auditoria'}
  raw=data.get('permisos',[])
  if role=='Administrador':
@@ -383,8 +408,14 @@ def home(request:Request):
 def records(module:str,request:Request):
  if module not in MODULES: raise HTTPException(404,'Módulo no encontrado')
  with Session() as db:
-  _require_module_access(request,db,module,False)
-  return [serial(r) for r in db.query(Record).filter_by(module=module).order_by(Record.id.desc()).all()]
+  access=_require_module_access(request,db,module,False)
+  if access['rol']=='Propietario' and module not in ('propietarios','unidades','liquidaciones','pagos','descuentos'):
+   raise HTTPException(403,'Su cuenta solo puede consultar su ficha de propietario.')
+  rows=db.query(Record).filter_by(module=module).order_by(Record.id.desc()).all()
+  if access['rol']=='Propietario':
+   owner=db.query(Record).filter_by(module='propietarios',id=access['propietario_id']).first()
+   rows=[x for x in rows if _owner_matches(x,owner)]
+  return [serial(x) for x in rows]
 def validate_liquidation_data(data):
  start=str(data.get('fecha_desde') or data.get('fecha') or '').strip()
  end=str(data.get('fecha_hasta') or data.get('fecha') or '').strip()
@@ -410,9 +441,12 @@ def validate_liquidation_data(data):
 @app.get('/api/liquidations/{rid}/backup')
 def liquidation_backup(rid:int,request:Request):
  with Session() as db:
-  _require_module_access(request,db,'liquidaciones',False)
+  access=_require_module_access(request,db,'liquidaciones',False)
   record=db.query(Record).filter_by(module='liquidaciones',id=rid).first()
   if not record: raise HTTPException(404,'Liquidación no encontrada.')
+  if access['rol']=='Propietario':
+   owner=db.query(Record).filter_by(module='propietarios',id=access['propietario_id']).first()
+   if not _owner_matches(record,owner): raise HTTPException(404,'Liquidación no encontrada.')
   data=record.data or {}; encoded=data.get('respaldo_base64')
   if not encoded or ',' not in encoded: raise HTTPException(404,'Esta liquidación no tiene respaldo adjunto.')
   try: raw=base64.b64decode(encoded.split(',',1)[1],validate=True)
@@ -431,6 +465,12 @@ def create(module:str,b:Input,request:Request):
   if module=='usuarios':
    actor=_require_admin(request,db)
    data=_validate_user_permissions(data)
+   if data.get('rol')=='Propietario':
+    if not _owner_access_enabled(db): raise HTTPException(403,'El acceso externo de propietarios está desactivado. Habilítelo primero en Usuarios.')
+    owner=_owner_for_account(db,data)
+    if not owner: raise HTTPException(400,'La ficha seleccionada no existe.')
+    data['propietario_id']=owner.id
+   else: data.pop('propietario_id',None)
    login_name=str(data.pop('login_username','') or '').strip().lower()
    password=str(data.pop('password','') or '')
    if len(login_name)<3 or len(login_name)>80: raise HTTPException(400,'El usuario de acceso debe tener entre 3 y 80 caracteres.')
@@ -463,6 +503,12 @@ def update(module:str,rid:int,b:Input,request:Request):
   if module=='usuarios':
    actor=_require_admin(request,db)
    data=_validate_user_permissions(data)
+   if data.get('rol')=='Propietario':
+    if not _owner_access_enabled(db): raise HTTPException(403,'El acceso externo de propietarios está desactivado. Habilítelo primero en Usuarios.')
+    owner=_owner_for_account(db,data)
+    if not owner: raise HTTPException(400,'La ficha seleccionada no existe.')
+    data['propietario_id']=owner.id
+   else: data.pop('propietario_id',None)
    login_name=str(data.pop('login_username',old.get('login_username','')) or '').strip().lower()
    password=str(data.pop('password','') or '')
    old_login=str(old.get('login_username','')).lower()
@@ -575,10 +621,29 @@ def reject_discount(rid:int,b:Input,request:Request):
   r.data=d; audit(db,b.actor,'RECHAZO','descuentos',rid,json.dumps(d,ensure_ascii=False))
   db.commit(); db.refresh(r); return serial(r)
 
+@app.get('/api/admin/owner-access')
+def get_owner_access(request:Request):
+ with Session() as db:
+  _require_admin(request,db)
+  return {'enabled':_owner_access_enabled(db)}
+
+@app.put('/api/admin/owner-access')
+def set_owner_access(b:Input,request:Request):
+ with Session() as db:
+  actor=_require_admin(request,db)
+  enabled=bool(b.data.get('enabled'))
+  row=db.query(AppSetting).filter_by(key='external_owner_access').first()
+  if row: row.value='1' if enabled else '0'
+  else: db.add(AppSetting(key='external_owner_access',value='1' if enabled else '0'))
+  audit(db,actor,'CAMBIO DE ACCESO EXTERNO','seguridad',None,'Acceso externo '+('habilitado' if enabled else 'deshabilitado')+'. Las cuentas y fichas se conservaron.')
+  db.commit()
+ return {'ok':True,'enabled':enabled,'message':'Acceso externo '+('habilitado.' if enabled else 'deshabilitado. Las cuentas y fichas se conservaron.')}
+
 @app.get('/api/summary')
 def summary(request:Request):
  with Session() as db:
-  _user_access(request,db)
+  access=_user_access(request,db)
+  if access['rol']=='Propietario': raise HTTPException(403,'El resumen general no está disponible para cuentas de propietario.')
   counts={m:db.query(Record).filter_by(module=m).count() for m in MODULES}
   return {'counts':counts,'total_propietarios':counts['propietarios'],'total_unidades':counts['unidades']}
 @app.post('/api/audit/reset')
@@ -598,7 +663,8 @@ def reset_audit(b:Input,request:Request):
 @app.get('/api/audit')
 def audit_list(request:Request):
  with Session() as db:
-  _require_module_access(request,db,'auditoria',False)
+  access=_require_module_access(request,db,'auditoria',False)
+  if access['rol']=='Propietario': raise HTTPException(403,'La auditoría no está disponible para cuentas de propietario.')
   return [{'id':a.id,'actor':a.actor,'action':a.action,'module':a.module,'record_id':a.record_id,'detail':a.detail,'created_at':stamp(a.created_at)} for a in db.query(Audit).order_by(Audit.id.desc()).limit(1000).all()]
 @app.post('/api/reset')
 def reset(b:Input,request:Request):
