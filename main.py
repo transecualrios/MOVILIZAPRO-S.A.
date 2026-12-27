@@ -558,11 +558,11 @@ def export():
  schemas={
   'propietarios':['nombres','cedula','telefono','correo'],
   'unidades':['propietario','placa','conductor','telefono','licencia'],
-  'liquidaciones':['propietario','placas','periodo','base','porcentaje','comision','total','fecha','estado'],
+  'liquidaciones':['propietario','placas','periodo','base','porcentaje','comision','total','fecha_desde','fecha_hasta','respaldo_nombre','estado'],
   'pagos':['propietario','placas','fecha','forma','valor','numero_cheque','banco','estado','motivo'],
   'descuentos':['propietario','tipo','placa','descripcion','valor_total','cuotas','valor_cuota','cuota_actual','fecha','estado'],
   'usuarios':['usuario','rol','permisos']}
- labels={'nombres':'Nombres','cedula':'Cédula','telefono':'Teléfono','correo':'Correo','propietario':'Propietario','placa':'Placa','conductor':'Conductor','licencia':'Tipo de licencia','placas':'Placas','periodo':'Periodicidad','base':'Valor base','porcentaje':'Comisión (%)','comision':'Valor comisión','total':'Total liquidación','fecha':'Fecha','estado':'Estado','forma':'Forma de pago','valor':'Valor','numero_cheque':'Número de cheque','banco':'Banco','motivo':'Motivo de rechazo','tipo':'Tipo de descuento','descripcion':'Descripción','valor_total':'Valor total','cuotas':'Número de cuotas','valor_cuota':'Valor por cuota','cuota_actual':'Cuota','usuario':'Usuario','rol':'Rol','permisos':'Permisos'}
+ labels={'nombres':'Nombres','cedula':'Cédula','telefono':'Teléfono','correo':'Correo','propietario':'Propietario','placa':'Placa','conductor':'Conductor','licencia':'Tipo de licencia','placas':'Placas','periodo':'Periodicidad','base':'Valor base','porcentaje':'Comisión (%)','comision':'Valor comisión','total':'Total liquidación','fecha':'Fecha','fecha_desde':'Fecha desde','fecha_hasta':'Fecha hasta','respaldo_nombre':'Archivo de respaldo','estado':'Estado','forma':'Forma de pago','valor':'Valor','numero_cheque':'Número de cheque','banco':'Banco','motivo':'Motivo de rechazo','tipo':'Tipo de descuento','descripcion':'Descripción','valor_total':'Valor total','cuotas':'Número de cuotas','valor_cuota':'Valor por cuota','cuota_actual':'Cuota','usuario':'Usuario','rol':'Rol','permisos':'Permisos'}
  with Session() as db:
   for m in MODULES:
    ws=wb.create_sheet(m.capitalize())
